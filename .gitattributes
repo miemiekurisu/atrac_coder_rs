@@ -1,0 +1,32 @@
+# Binary test fixtures must never undergo CRLF/text conversion.
+*.bin binary
+*.pcm binary
+*.oma binary
+*.jpg binary
+*.jpeg binary
+*.png binary
+*.flac binary
+*.wav binary
+
+
+# Line-oriented golden transcripts are compared byte-for-byte; keep LF.
+*.golden text eol=lf
+
+# Raw numeric dump: never apply text/eol conversion, bit-exactness depends on exact bytes.
+tests/data/plus_dsp_spectral/spectral.golden binary
+
+# Tone part B golden carries hex-encoded float payloads; text conversion breaks bit-exactness.
+tests/data/plus_dsp_tone_b/* binary
+
+# Tone part C golden carries hex-encoded float payloads; text conversion breaks
+# bit-exactness.
+tests/data/plus_dsp_tone_c/* binary
+
+# Gain front part D golden carries hex-encoded float payloads; text conversion
+# breaks bit-exactness.
+tests/data/plus_gain_d/* binary
+
+# Digest tables are read with split_whitespace, but pin LF so checkouts on Windows
+# stay byte-identical to the reference runs that produced them.
+tests/data/e2e_real/*_digest.txt text eol=lf
+tests/data/plus_e2e_long/digest.txt text eol=lf
