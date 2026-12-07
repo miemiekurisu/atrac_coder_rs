@@ -116,7 +116,7 @@ atrac3.exe --lp4 -q --stdin -o out_lp4.oma      < song06.wav
 | `--remove-tag K` | 删除文本字段（等价写法 `--delete-tag K`） |
 | `--cover <路径>` | 写入封面图片（JPEG / PNG） |
 | `--remove-cover` | 删除全部封面图片 |
-| `--metadata-from <F>` | 从 FLAC / OMA / ID3v2.3 文件导入标签 |
+| `--metadata-from <F>` | 从 FLAC / 带标签 `.oma` / 裸 ID3v2.3 文件导入标签（RIFF/WAV 亦可，见下方说明） |
 | `--clear-metadata` | 先清空原有标签，再应用以上操作 |
 | `--keep-tags` | 编码: 把输入 WAV 的标签带进 `.oma`；解码: 把 `.oma` 标签写进输出 WAV 的 `id3 ` 旁挂块（两者默认关闭 —— 参考实现的输出就是无标签的） |
 | `--tag-policy <P>` | `auto`（默认）/ `reference` / `lenient`，见下方说明 |

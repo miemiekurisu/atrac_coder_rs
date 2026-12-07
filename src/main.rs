@@ -139,7 +139,7 @@ const HELP: &str = "\natrac3  ——  纯 Rust 实现的 ATRAC3 (LP2 / LP4) 编�
     --remove-tag K      删除文本字段 (等价写法 --delete-tag K)
     --cover <路径>      写入封面图片 (JPEG / PNG)
     --remove-cover      删除全部封面图片
-    --metadata-from <F> 从 FLAC / OMA / ID3v2.3 文件导入标签
+    --metadata-from <F> 从 FLAC / OMA / ID3v2.3 / WAV 文件导入标签
     --clear-metadata    先清空原有标签再应用以上操作
     --keep-tags         编码: 把输入 WAV 的 id3 / LIST/INFO 标签带进 .oma
                         解码: 把 .oma 标签写进输出 WAV 的 id3 旁挂块
