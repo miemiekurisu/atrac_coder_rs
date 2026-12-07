@@ -39,7 +39,8 @@ pub struct MetaRequest {
     pub keep_tags: bool,
     /// `--tag-policy`: 映射表之外的帧如何处理。
     pub policy: TagPolicyArg,
-    /// `--strict-tags`: 编码已完成但标签写入失败时让命令返回失败。
+    /// `--strict-tags`: 标签或封面写入失败时让命令返回失败。默认只警告,
+    /// 因为封面能不能落进容器和音频编码本身是两件事。
     pub strict_tags: bool,
 }
 
@@ -185,7 +186,7 @@ pub fn inspect(raw: &[u8]) -> Result<String, String> {
 
 /// 从源文件读取标签: 参考认识的容器走参考导入器, RIFF/WAVE 由发现层取旁挂块。
 pub fn load_source(path: &Path) -> Result<(Tag, SourceReport), String> {
-    tag_source::load_file(path).map_err(|error| format!("{}: {error}", path.display()))
+    tag_source::load_file_tolerant(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// 编码前的一句提示: 输入 WAV 自带标签, 但这一次不会写进输出。
@@ -233,6 +234,10 @@ pub fn apply_to_file(
 }
 
 /// 读取 input, 应用元数据操作, 写入 output (两者相同即就地原子替换)。
+///
+/// 封面写不进去不该让整次运行失败: 先原样尝试, 只有失败确实和封面有关时才剥掉封面
+/// 重试一次, 文本标签照常写入, 并把没做成的那件事作为警告说清楚。
+/// `--strict-tags` 关掉这层退路。
 pub fn apply_between(
     input: &Path,
     output: &Path,
@@ -245,10 +250,19 @@ pub fn apply_between(
         Some(path) => Some(load_source(path)?),
         None => None,
     };
+    let mut warnings: Vec<String> = Vec::new();
     let cover = match &request.cover {
-        Some(path) => {
-            Some(Picture::from_file(path).map_err(|error| format!("封面 {path:?}: {error}"))?)
-        }
+        Some(path) => match Picture::from_file(path) {
+            Ok(picture) => Some(picture),
+            Err(error) => {
+                let message = format!("封面 {path:?}: {error}");
+                if request.strict_tags {
+                    return Err(message);
+                }
+                warnings.push(message);
+                None
+            }
+        },
         None => None,
     };
     let policy = match &import {
@@ -264,14 +278,51 @@ pub fn apply_between(
         padding: Padding::Native,
         policy,
     };
-    let (updated, merge) = metadata::apply_ops_report(&raw, &options)?;
+    let (updated, merge) = match metadata::apply_ops_report(&raw, &options) {
+        Ok(applied) => applied,
+        Err(error) => {
+            if request.strict_tags || !involves_pictures(request, &import) {
+                return Err(error);
+            }
+            let mut stripped = import.as_ref().map(|(tag, _)| tag.clone());
+            if let Some(tag) = &mut stripped {
+                tag.frames.retain(|frame| frame.id != "APIC");
+            }
+            let fallback = ApplyOptions {
+                source: stripped.as_ref().map(ImportSource::Mapped),
+                tags: request.tags.clone(),
+                cover: None,
+                remove_cover: false,
+                clear: request.clear,
+                padding: Padding::Native,
+                policy,
+            };
+            let retried = metadata::apply_ops_report(&raw, &fallback)
+                .map_err(|retry| format!("{error} (去掉封面之后重试同样失败: {retry})"))?;
+            warnings.push(format!("封面操作没有完成 ({error}), 本次只写了文本标签"));
+            retried
+        }
+    };
     metadata::atomic_write(output, &updated, overwrite)
         .map_err(|error| format!("写入 {} 失败: {error}", output.display()))?;
     let mut report = String::new();
+    for warning in &warnings {
+        report.push_str(&format!("警告 {warning}\n"));
+    }
     if let Some((_, source)) = &import {
         report.push_str(&source.render());
     }
     report.push_str(&merge.render());
     report.push_str(&inspect(&updated)?);
     Ok(report)
+}
+
+/// 这一次元数据操作是否真的牵涉封面。只有牵涉封面且失败了才允许剥封面重试,
+/// 否则原样把错误抛回, 不掩盖真正的问题。
+fn involves_pictures(request: &MetaRequest, import: &Option<(Tag, SourceReport)>) -> bool {
+    request.cover.is_some()
+        || request.remove_cover
+        || import
+            .as_ref()
+            .is_some_and(|(tag, _)| tag.frames.iter().any(|frame| frame.id == "APIC"))
 }

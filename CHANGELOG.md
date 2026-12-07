@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+A picture that cannot be stored is now a warning, never a failed run.  Codec paths are
+still untouched and every mode's default output remains byte-identical (bit-1:1) to the
+frozen reference.
+
+- Fixed: importing a FLAC whose last `PICTURE` block holds a format EA3/ID3v2.3 cannot
+  carry (a GIF, typically - the layout `STREAMINFO` + `VORBIS_COMMENT` + `PICTURE` is the
+  common one) returned no tags at all.  The block walker `continue`d past the
+  `if last { break; }` test on the block it dropped, read past end-of-stream and gave up
+  instead of returning the trimmed stream.
+- Fixed: an unusable cover aborted the whole tag import, because the reference importer
+  validates every picture when converting it to a frame and propagates the first error.
+  Discovery now retries once with only the offending picture removed, so the text tags and
+  any other cover still get written.  In a RIFF/WAVE `id3 ` chunk the scope is narrower
+  still: just the bad `APIC` is skipped.  The accept test is the reference's own
+  `check_picture` JPEG/PNG signature test, reused rather than relaxed.
+- `--cover` on a container with no picture area (ATRAC1 / `.aea`) or a file that is not a
+  JPEG/PNG warns and continues; `--edit` retries without the picture frames when a failure
+  is picture-related.  `--strict-tags` opts out of all of this and restores a non-zero exit
+  on the paths that write tags (encode, `--edit`); `--strip` accepts the flag but only ever
+  emits bare audio, so there is nothing there for it to change.
+- Decoding is deliberately the other way round: an `id3 ` side chunk on a WAV accepts any
+  image format, so a GIF cover survives a `.oma` -> WAV round trip.
+- Documented the foobar2000 tag/picture situation: with `--stdin` the pipe carries PCM
+  only, so `--keep-tags` has no source to read, and
+  `An error occurred while transferring attached pictures (Unsupported file format)` comes
+  from foobar2000 tagging the finished `.oma` itself after the encoder exits.
+
 ## 2.1.0
 
 Tag *sources*: `--metadata-from` / `--keep-tags` now understand RIFF/WAVE.  Codec

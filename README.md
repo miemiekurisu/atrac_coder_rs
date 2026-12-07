@@ -129,13 +129,13 @@ full tracks).
 | `--no-metadata` | force-ignore every metadata option below |
 | `-t, --tag K=V` | set a text field (`title` / `artist` / `album` / `track` ... or a raw frame ID) |
 | `--remove-tag K` | delete a text field (alias: `--delete-tag K`) |
-| `--cover <path>` | embed a cover image (JPEG / PNG) |
+| `--cover <path>` | embed a cover image (JPEG / PNG); if the container cannot hold it this warns instead of failing (see below) |
 | `--remove-cover` | delete all cover images |
 | `--metadata-from <F>` | import tags from a FLAC / tagged `.oma` / bare ID3v2.3 file (see the note below) |
 | `--clear-metadata` | clear the existing tags first, then apply the operations above |
 | `--keep-tags` | encode: carry the input WAV's tags into the `.oma`; decode: write the `.oma` tags into an `id3 ` chunk of the output WAV (both off by default - the reference output is untagged) |
 | `--tag-policy <P>` | `auto` (default) / `reference` / `lenient` - see below |
-| `--strict-tags` | exit non-zero when encoding finished but the tags could not be written |
+| `--strict-tags` | exit non-zero when tags or a cover could not be written (works for encode and `--edit`; the default is warn-only, because the audio is already fully on disk) |
 
 `--metadata-from` accepts a RIFF/WAVE as well as the three containers the reference
 frontend knew about. A WAV is walked for an embedded `id3 ` chunk (ID3v2.2, 2.3 and 2.4
@@ -160,6 +160,18 @@ warns and still exits 0, because the expensive part succeeded; `--strict-tags` r
 non-zero exit. A failure to write the output file itself is always fatal. Check the exit
 code and `输出 SHA256`, not the file's existence. See
 `docs/metadata_m1_analysis.md` §10-§13 for the full mapping rules.
+
+A cover is a best-effort extra and must never sink a conversion that already ran to
+completion. If a picture in the source cannot live in the target container - most often a
+GIF or BMP sitting inside a FLAC `PICTURE` block - only that one bad picture is dropped,
+while the text tags and any remaining good pictures are written as usual; inside a RIFF/WAVE
+`id3 ` chunk only the offending `APIC` is skipped. The check is still the reference's own
+JPEG / PNG signature test, not a second, laxer layer. Decoding to WAV is deliberately the
+other way round: an `id3 ` side chunk accepts any image format (GIF included) with no
+format filter. `atrac1` / `.aea` have no picture area in their container layout, so a cover
+is never written there, just noted. Pass `--strict-tags` to get "cannot write means error"
+back on the two paths that write tags - encode and `--edit`.  `--strip` accepts the flag but
+only ever emits bare audio, so there is nothing for it to change there.
 
 ### Progress and exit codes
 
@@ -281,14 +293,32 @@ recommend dropping.
 The command **deliberately omits `%s`**: when foobar2000 sees no input placeholder it
 feeds the decoded PCM to the encoder over a pipe, so any source format
 (FLAC / APE / MP3 / WAV ...) automatically becomes "decode -> PCM -> encoder" and you
-never have to create a temporary WAV yourself. On the `Other` page untick
-`Transfer metadata (tags)`, `Transfer attached pictures` and
-`Transfer ReplayGain info`: by default this encoder writes the 96-byte EA3 header plus
-audio frames and no tag block at all - tags live in the optional `ea3`/ID3v2.3 prefix
-that `--edit` writes - and leaving them ticked raises
-`Unsupported file format : "... .oma"` once the conversion finishes. File mode still
-works as a fallback: `"D:\...\atrac3.exe" --lp2 %s %d` (foobar2000 writes a temporary
-WAV first).
+never have to create a temporary WAV yourself. The price is that **the pipe carries PCM
+only, with no metadata channel**, so `--keep-tags` is a clean no-op in this mode - the
+program probes the input for tag blocks first and turns the switch off when there are
+none - which is missing information, not a bug.
+
+`Transfer metadata (tags)` and `Transfer attached pictures` on the `Other` page are
+foobar2000 writing ID3 / APE tags and cover art into the output file **itself, after the
+encoder has exited**. foobar2000 does not know the EA3 container, so it raises
+`An error occurred while transferring attached pictures (Unsupported file format) :
+"...\xxx.oma"` and records the job as a major problem. Note that the object named in the
+error is the output `.oma` and the wording is `while transferring`: the transcode itself
+succeeded and the file was written completely - it is foobar2000's own closing step that
+fails, and the encoder cannot intervene. Untick `Transfer metadata (tags)`,
+`Transfer attached pictures` and `Transfer ReplayGain info` on the `Other` page and the
+error goes away.
+
+To get tags actually into the `.oma`, through this program's own EA3 tag area, there are
+two dependable routes:
+
+1. File mode: `"D:\...\atrac3.exe" --lp2 %s %d --keep-tags`. foobar2000 writes a temporary
+   WAV and hands over its path, and `--keep-tags` reads `id3 ` / `LIST/INFO` from that WAV.
+   Whether foobar2000 puts the source tags into that temporary file is not part of its
+   published contract - measure it rather than assume it.
+2. Tag afterwards (deterministic): `atrac3.exe --edit out.oma --metadata-from source.flac`.
+   FLAC / a tagged `.oma` / ID3v2.3 / WAV all work as a tag source and covers come along;
+   run it over the whole output directory as a batch step.
 
 **Progress bar: do not add `-q` in pipe mode.** When standard input is redirected
 this encoder switches to the percentage protocol automatically, writing one
@@ -347,11 +377,8 @@ to displaying the file name.
 
 ## Verification against the references
 
-The reference implementations live outside this repository, were read-only
-throughout and were never modified: LP2 =
-`ATRAC3_LP2_R158_Metadata_M1/**`, LP4 =
-`ATRAC3_LP4_R31_Metadata_M1/**`, ATRAC3plus =
-`ATRAC3plus_R179_Metadata_M1/R179_final_audit/{candidate,fixtures}/**`. The goldens
+The reference implementations live outside this repository, were read-only throughout
+and were never modified: three frozen trees, for LP2, LP4 and ATRAC3plus. The goldens
 below were generated offline from the frozen code; the whole-file SHA-256 of the Rust
 output matches. The 3plus goldens use excerpts to keep the repository small, and the
 full-track and long-run results are recorded separately in the tables below.
@@ -393,7 +420,7 @@ was produced by the full suite in the verification harness.
 
 | Case | Coverage | Result |
 | --- | --- | --- |
-| Frame-level intermediate layer | bitplane / gain / spectrum / tonality / state machine / synthesis window / mux (34 `plus_*.rs`) | value-for-value identical to frozen R179 |
+| Frame-level intermediate layer | bitplane / gain / spectrum / tonality / state machine / synthesis window / mux (34 `plus_*.rs`) | value-for-value identical to the frozen reference |
 | End-to-end encode | all 10 tiers 32-352 kbps | byte-identical to `tests/data/plus_e2e/atrac3plus_*.bin` |
 | 2 MiB real-recording long run | 352 and 128 kbps, 258 frames each | frame count and SHA-256 as in `tests/data/plus_e2e_long/digest.txt` |
 | 1 MiB real-recording long run | 352 kbps, 132 frames | as above, additionally covering the final batch of a long input |

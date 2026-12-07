@@ -114,13 +114,13 @@ atrac3.exe --lp4 -q --stdin -o out_lp4.oma      < song06.wav
 | `--no-metadata` | 强制忽略下列所有元数据选项 |
 | `-t, --tag K=V` | 设置文本字段（`title` / `artist` / `album` / `track` … 或原始帧 ID） |
 | `--remove-tag K` | 删除文本字段（等价写法 `--delete-tag K`） |
-| `--cover <路径>` | 写入封面图片（JPEG / PNG） |
+| `--cover <路径>` | 写入封面图片（JPEG / PNG）；封面写不进目标容器时只警告不失败（见下文） |
 | `--remove-cover` | 删除全部封面图片 |
 | `--metadata-from <F>` | 从 FLAC / 带标签 `.oma` / 裸 ID3v2.3 文件导入标签（RIFF/WAV 亦可，见下方说明） |
 | `--clear-metadata` | 先清空原有标签，再应用以上操作 |
 | `--keep-tags` | 编码: 把输入 WAV 的标签带进 `.oma`；解码: 把 `.oma` 标签写进输出 WAV 的 `id3 ` 旁挂块（两者默认关闭 —— 参考实现的输出就是无标签的） |
 | `--tag-policy <P>` | `auto`（默认）/ `reference` / `lenient`，见下方说明 |
-| `--strict-tags` | 编码已完成但标签写入失败时返回非零退出码 |
+| `--strict-tags` | 标签 / 封面写入失败时返回非零退出码（编码与 `--edit` 均可用；默认只警告，因为音频本身已经完整落盘） |
 
 `--metadata-from` 除参考前端认识的三种容器外，也接受 RIFF/WAVE: WAV 里的内嵌 `id3 `
 块（ID3v2.2 / 2.3 / 2.4 入站时归一化）与 `LIST/INFO`（`INAM`/`IART`/`IPRD` …）都会被读出，
@@ -137,6 +137,15 @@ MP4 `udta`；**裸标签文件仍然只吃 ID3v2.3** —— 版本归一化只�
 并退出 0（昂贵的那一步已经成功），`--strict-tags` 恢复非零退出；输出文件本身写失败始终致命。
 脚本判据请用退出码加 `输出 SHA256`，不是"输出文件存在"。完整映射规则见
 `docs/metadata_m1_analysis.md` §10-§13。
+
+封面是尽力而为的附加项，任何情况下都不该让一次已经跑完的转换失败。源文件里那张图片如果本身
+不合容器要求（最常见的是 FLAC 的 `PICTURE` 块里塞了 GIF / BMP），只丢掉这一张坏图，文本标签
+和其余好图照常写入；RIFF/WAV 里的 `id3 ` 块同理只跳过坏的那条 `APIC`。判定用的还是参考实现
+自己那套 JPEG / PNG 签名校验，不是另外放宽了一层。解码到 WAV 反过来宽松: `id3 ` 旁挂块什么
+图片格式都收（GIF 也放），不做格式过滤。`atrac1` / `.aea` 的容器结构里没有封面区，任何情况
+下都不会尝试写封面，只提示一句。想恢复「写不进去就报错」请加 `--strict-tags`，编码、`--edit`、
+`--strip` 三条路径都接受这个参数，但真正会写标签的只有前两条；`--strip` 只输出裸音频，
+本来就不写标签，加了也没有东西可改。
 
 ### 进度与退出码
 
@@ -243,11 +252,26 @@ ATRAC3plus 只需换档，并且**必须**带上 `--minimal-header`（或显式 
 
 命令行里**故意不写 `%s`**：foobar2000 见没有文件占位符就用管道把解码后的 PCM 直接
 喂给编码器，于是任意源格式（FLAC / APE / MP3 / WAV…）自动变成「解码 → PCM → 编码
-器」，不需要自己造临时 WAV。`Other` 页请取消 `Transfer metadata (tags)`、
-`Transfer attached pictures`、`Transfer ReplayGain info`：本编码器只输出 EA3 头 +
-音频帧，`.oma` 里没有标签区，勾选会在转换结束后报
-`Unsupported file format : "... .oma"`。想回退到文件模式也可：
-`"D:\...\atrac3.exe" --lp2 %s %d`（foobar2000 先写临时 WAV 再调用）。
+器」，不需要自己造临时 WAV。代价是**管道里只有 PCM，没有标签通道**，所以这种模式下
+`--keep-tags` 是个干净的空操作（程序会先探测输入有没有标签，探到就写、探不到就自己关掉
+开关），不是 bug，是没有信息来源。
+
+`Other` 页的 `Transfer metadata (tags)` / `Transfer attached pictures` 是 foobar2000
+在编码器**退出之后**自己往输出文件里写 ID3 / APE 和封面，它并不认识 EA3 容器，于是报
+`An error occurred while transferring attached pictures (Unsupported file format) :
+"...\xxx.oma"` 并把这次转换记成 major problem。注意报错对象是输出的 `.oma`、措辞是
+`while transferring`：转码本身已经成功、文件也完整写出来了，失败的是 foobar2000 的收尾
+动作，编码器无从干预。请在 `Other` 页取消 `Transfer metadata (tags)`、
+`Transfer attached pictures`、`Transfer ReplayGain info` 三项，报错随即消失。
+
+想把标签真正写进 `.oma`（走本程序自己的 EA3 标签区），有两条可靠路子：
+
+1. 文件模式：`"D:\...\atrac3.exe" --lp2 %s %d --keep-tags`。foobar2000 先写一个临时 WAV
+   再把路径交给我们，`--keep-tags` 从这个 WAV 读 `id3 ` / `LIST/INFO`。foobar2000 会不会
+   把源标签塞进那个临时 WAV 不属于它的公开契约，以实测为准。
+2. 转换后补写（结果确定）：`atrac3.exe --edit 输出.oma --metadata-from 源文件.flac`，
+   FLAC / 带标签 `.oma` / ID3v2.3 / WAV 都能当标签来源，封面一并带过去，对整个输出目录
+   批处理即可。
 
 **进度条：管道模式下不要加 `-q`。** 标准输入被重定向时本编码器自动改用百分比协议，
 向 stdout 每 1% 输出一行 `Progress: NN%`（末尾摘要另给 `Bitrate: NN kbps`），
@@ -293,14 +317,11 @@ ID3v1/v2 与 APEv2，所以列表中的曲名/时长仍需 `foo_input_ffmpeg`，
 
 ## 与参考的一致性验证
 
-参考实现在本仓库之外，全程只读、未做任何修改：LP2 =
-`ATRAC3_LP2_R158_Metadata_M1/**`，LP4 =
-`ATRAC3_LP4_R31_Metadata_M1/**`，ATRAC3plus =
-`ATRAC3plus_R179_Metadata_M1/R179_final_audit/{candidate,fixtures}/**`。下列 golden
-由冻结代码离线生成，Rust 输出整文件 SHA-256 相同。3plus 的 golden 用节选输入控制仓库
-体积，整曲与长跑结果单独记录在下面的表里。
+参考项目在本仓库之外，全程只读、未做任何修改，共三套冻结树（LP2、LP4、ATRAC3plus）。
+下列 golden 由冻结代码离线生成，Rust 输出整文件 SHA-256 相同。3plus 的 golden 用节选输入
+控制仓库体积，整曲与长跑结果单独记录在下面的表里。
 
-参考树里有若干模块与标识符的拼写带厂商名称。本 crate 不复现这些标识：一律记作
+参考项目里有若干模块与标识符的拼写带厂商名称。本 crate 不复现这些标识：一律记作
 `ref_<原名尾部>`，尾部一字不改，因此映射是机械且一一对应的，本 crate 里的任意符号
 仍可回溯到冻结源码。
 
@@ -332,7 +353,7 @@ golden 数据集（`tests/data/`，约 139 MB 参考转写记录与输入节选�
 
 | 用例 | 覆盖 | 结果 |
 | --- | --- | --- |
-| 帧级中间层 | 位平面 / 增益 / 音谱 / 音调 / 状态机 / 合成窗 / 封装（34 个 `plus_*.rs`） | 与冻结 R179 逐值一致 |
+| 帧级中间层 | 位平面 / 增益 / 音谱 / 音调 / 状态机 / 合成窗 / 封装（34 个 `plus_*.rs`） | 与冻结参考项目逐值一致 |
 | 端到端编码 | 10 档 32–352 kbps | `tests/data/plus_e2e/atrac3plus_*.bin` 逐字节一致 |
 | 长跑 2 MiB 真实录音 | 352 与 128 kbps，各 258 帧 | 帧数与 SHA-256 同 `tests/data/plus_e2e_long/digest.txt` |
 | 长跑 1 MiB 真实录音 | 352 kbps，132 帧 | 同上，额外覆盖长输入的收尾批次 |

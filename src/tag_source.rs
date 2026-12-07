@@ -9,8 +9,8 @@
 //! `TXXX`, 任何没有进入结果的帧都会在 [`SourceReport`] 里点名, 不允许静默丢弃。
 
 use crate::metadata::{
-    be_u24, decode_text, is_frame_id, latin1_decode, slice_at, split_encoded, sync_decode,
-    text_frame, utf16be_encode, Frame, MetaResult, Tag,
+    be_u24, decode_text, flac_picture, is_frame_id, latin1_decode, slice_at, split_encoded,
+    sync_decode, text_frame, utf16be_encode, Frame, MetaResult, Picture, Tag,
 };
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -684,4 +684,131 @@ fn import_info(body: &[u8], report: &mut SourceReport) -> Vec<(String, Frame)> {
         pos = next;
     }
     out
+}
+
+/// FLAC 的 `PICTURE` 元数据块类型。
+const FLAC_BLOCK_PICTURE: u8 = 6;
+
+/// 拷出一份 FLAC 字节, 只剔除写入端真正会拒绝的 `PICTURE` 块。
+///
+/// 只在导入器因为封面报错之后调用: 封面各自是一个独立的事实, 一张不合格的封面
+/// 不该连累整份文本标签, 但一张合格的封面也没有理由被顺手丢掉。逐块判定用的正是
+/// 参考解析器自己会走的那条路 ([`flac_picture`] + [`Picture::to_frame`]), 不额外
+/// 发明规则, 所以同一张封面在哪里被拒、为什么被拒, 与参考实现完全一致。
+/// 剔除块之后必须重算流的最后一个块标志, 否则解析器读不到流的结尾。
+/// 不是 FLAC、没有需要剔除的封面、或块结构读不通时返回 `None`。
+pub fn flac_without_unusable_pictures(raw: &[u8]) -> Option<Vec<u8>> {
+    if raw.len() < 4 || &raw[0..4] != b"fLaC" {
+        return None;
+    }
+    let mut out: Vec<u8> = b"fLaC".to_vec();
+    let mut kept: Vec<usize> = Vec::new();
+    let mut dropped = 0usize;
+    let mut off = 4usize;
+    loop {
+        if raw.len() - off < 4 {
+            return None;
+        }
+        let header = [raw[off], raw[off + 1], raw[off + 2], raw[off + 3]];
+        let last = header[0] & 128 != 0;
+        let kind = header[0] & 127;
+        let size = be_u24(&header[1..]);
+        let body = raw.get(off + 4..off + 4 + size)?;
+        off += 4 + size;
+        // 判定和搬运必须在同一个分支里做完: 封面是流的最后一块时 (最常见的排布),
+        // 提前 continue 会跳过 last 标志, 一路读过流末尾。
+        let unusable = kind == FLAC_BLOCK_PICTURE
+            && flac_picture(body)
+                .and_then(|picture| picture.to_frame())
+                .is_err();
+        if unusable {
+            dropped += 1;
+        } else {
+            kept.push(out.len());
+            out.push(kind);
+            out.extend_from_slice(&header[1..]);
+            out.extend_from_slice(body);
+        }
+        if last {
+            break;
+        }
+    }
+    if dropped == 0 {
+        return None;
+    }
+    *out.get_mut(*kept.last()?)? |= 128;
+    Some(out)
+}
+
+/// 只剔除写入端真正会拒绝的 `APIC`。判定的依据正是 `set_picture` 自己会走的那条
+/// 校验路径 ([`Picture::from_frame`] + [`Picture::to_frame`]), 不额外发明规则。
+/// 文本帧一个都不动, 被丢掉封面的事实记进 [`SourceReport`]。
+pub fn drop_unusable_pictures(tag: &mut Tag, report: &mut SourceReport) -> usize {
+    let mut dropped = 0usize;
+    let mut kept: Vec<Frame> = Vec::with_capacity(tag.frames.len());
+    for frame in &tag.frames {
+        if frame.id != "APIC" {
+            kept.push(frame.clone());
+            continue;
+        }
+        match Picture::from_frame(frame).and_then(|picture| picture.to_frame()) {
+            Ok(_) => kept.push(frame.clone()),
+            Err(error) => {
+                report.skip("APIC", error);
+                dropped += 1;
+            }
+        }
+    }
+    if dropped != 0 {
+        tag.frames = kept;
+    }
+    dropped
+}
+
+/// [`load_file`] 的容错版: 封面写不进目标容器时降级为警告, 文本标签照常导入。
+///
+/// 先按参考语义原样走一遍 [`load_file`], 只有它真的失败才尝试第二次不含封面的读取,
+/// 因此参考路径本身逐字节不变。
+pub fn load_file_tolerant(path: &Path) -> MetaResult<(Tag, SourceReport)> {
+    let error = match load_file(path) {
+        Ok(loaded) => return Ok(skip_unusable_pictures(loaded)),
+        Err(error) => error,
+    };
+    let raw = std::fs::read(path).map_err(|_| error.clone())?;
+    match retry_without_pictures(&raw, &error) {
+        Some(loaded) => Ok(loaded),
+        None => Err(error),
+    }
+}
+
+/// [`load_bytes`] 的容错版, 语义同 [`load_file_tolerant`]。
+pub fn load_bytes_tolerant(raw: &[u8]) -> MetaResult<(Tag, SourceReport)> {
+    match load_bytes(raw) {
+        Ok(loaded) => return Ok(skip_unusable_pictures(loaded)),
+        Err(error) => match retry_without_pictures(raw, &error) {
+            Some(loaded) => Ok(loaded),
+            None => Err(error),
+        },
+    }
+}
+
+/// 封面把整次导入拖垮时的退路: 只针对 FLAC 摘掉不合格的封面重试一次。
+fn retry_without_pictures(raw: &[u8], error: &str) -> Option<(Tag, SourceReport)> {
+    let leaner = flac_without_unusable_pictures(raw)?;
+    let mut loaded = load_bytes(&leaner).ok()?;
+    loaded.1.skip("APIC", error);
+    loaded.1.note(format!("封面未导入: {error}"));
+    Some(loaded)
+}
+
+/// 把导入结果里目标容器写不下的封面摘掉, 并把原因留在报告里。
+fn skip_unusable_pictures(loaded: (Tag, SourceReport)) -> (Tag, SourceReport) {
+    let (mut tag, mut report) = loaded;
+    let dropped = drop_unusable_pictures(&mut tag, &mut report);
+    if dropped != 0 {
+        report.note(format!(
+            "{dropped} 张封面不是目标容器支持的完整 JPEG/PNG, 已跳过; 文本标签照常导入"
+        ));
+    }
+    (tag, report)
 }

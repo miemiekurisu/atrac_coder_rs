@@ -11,7 +11,9 @@ use std::path::PathBuf;
 
 use atrac3::decode;
 use atrac3::lp2;
-use atrac3::metadata::{self, ApplyOptions, ImportPolicy, ImportSource, Oma, Padding, Tag};
+use atrac3::metadata::{
+    self, ApplyOptions, ImportPolicy, ImportSource, Oma, Padding, Picture, Tag,
+};
 use atrac3::tag_source::{self, SourceKind};
 use atrac3::wav::WavReader;
 
@@ -718,4 +720,334 @@ fn decoded_wav_header_with_tags_is_readable_by_a_strict_parser() {
     assert_eq!(ids_joined(&tag), "TIT2 APIC");
     assert_eq!(text_of(&tag, "TIT2").as_deref(), Some("Decoded"));
     assert_eq!(tag.pictures().expect("picture")[0].data, TINY_JPEG);
+}
+
+// ------------------------------------------------------------ FLAC cover blocks
+
+/// Smallest real GIF.  `metadata::check_picture` rejects it, which is the whole
+/// point: foobar hands round-tripped art back as whatever the source carried.
+const TINY_GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\xff\xff\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00";
+
+/// One FLAC metadata block: last-flag bit, 24-bit big-endian length, body.
+fn flac_block(kind: u8, last: bool, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![if last { kind | 128 } else { kind }];
+    out.push((body.len() >> 16) as u8);
+    out.push((body.len() >> 8) as u8);
+    out.push((body.len() & 0xFF) as u8);
+    out.extend_from_slice(body);
+    out
+}
+
+/// A Vorbis comment body: empty vendor string plus `KEY=value` entries.
+fn vorbis_comment(fields: &[(&str, &str)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(fields.len() as u32).to_le_bytes());
+    for (key, value) in fields {
+        let entry = format!("{key}={value}");
+        out.extend_from_slice(&(entry.len() as u32).to_le_bytes());
+        out.extend_from_slice(entry.as_bytes());
+    }
+    out
+}
+
+/// A FLAC `PICTURE` body; every field is 32-bit big-endian.
+fn flac_picture_body(mime: &str, picture: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&3u32.to_be_bytes());
+    out.extend_from_slice(&(mime.len() as u32).to_be_bytes());
+    out.extend_from_slice(mime.as_bytes());
+    out.extend_from_slice(&0u32.to_be_bytes());
+    for _ in 0..4 {
+        out.extend_from_slice(&0u32.to_be_bytes());
+    }
+    out.extend_from_slice(&(picture.len() as u32).to_be_bytes());
+    out.extend_from_slice(picture);
+    out
+}
+
+/// A whole FLAC metadata tree; only the final block may carry the last flag.
+fn flac_stream(blocks: &[(u8, Vec<u8>)]) -> Vec<u8> {
+    let mut out = b"fLaC".to_vec();
+    for (index, (kind, body)) in blocks.iter().enumerate() {
+        out.extend_from_slice(&flac_block(*kind, index + 1 == blocks.len(), body));
+    }
+    out
+}
+
+fn one_track_comment() -> Vec<u8> {
+    vorbis_comment(&[
+        ("TITLE", "Hua Xin"),
+        ("ARTIST", "Emil Chau"),
+        ("ALBUM", "1987-2002"),
+    ])
+}
+
+// ------------------------------------------------- unusable cover tolerance
+
+#[test]
+fn an_unusable_flac_cover_aborts_the_reference_import() {
+    // Pin what the reference importer does, so the tolerance added on top of it
+    // is provably an extra layer and not a change of behaviour underneath.
+    let raw = flac_stream(&[
+        (4, one_track_comment()),
+        (6, flac_picture_body("image/gif", TINY_GIF)),
+    ]);
+    let error = metadata::load_source_tag_bytes(&raw).expect_err("gif cover must abort");
+    assert!(!error.is_empty(), "the reference names a reason: {error}");
+}
+
+#[test]
+fn an_unusable_flac_cover_degrades_to_text_only() {
+    let raw = flac_stream(&[
+        (4, one_track_comment()),
+        (6, flac_picture_body("image/gif", TINY_GIF)),
+    ]);
+    let (tag, report) = tag_source::load_bytes_tolerant(&raw).expect("text still imports");
+
+    assert_eq!(text_of(&tag, "TIT2").as_deref(), Some("Hua Xin"));
+    assert_eq!(text_of(&tag, "TPE1").as_deref(), Some("Emil Chau"));
+    assert_eq!(ids_joined(&tag), "TIT2 TPE1 TALB");
+    assert_eq!(report.skipped[0].0, "APIC");
+    assert!(
+        report.notes.iter().any(|note| note.contains("封面未导入")),
+        "the drop is explained: {:?}",
+        report.notes
+    );
+
+    // And what survives actually lands in a real container.
+    let pcm = quiet_pcm();
+    let (wav, _guard) = write_temp("flactol", "wav", &wave(&[], &[], &pcm, None));
+    let oma = temp_path("flactol", "oma");
+    let mut total = 0usize;
+    lp2::encode_wav(&wav, &oma, Some(BLOCKS), &mut total, &mut |_, _, _| {}).expect("encode");
+    let options = ApplyOptions {
+        source: Some(ImportSource::Mapped(&tag)),
+        policy: ImportPolicy::Lenient,
+        padding: Padding::None,
+        ..Default::default()
+    };
+    let (bytes, merge) =
+        metadata::apply_ops_report(&std::fs::read(&oma).expect("read oma"), &options)
+            .expect("text-only import applies");
+    assert!(merge.skipped.is_empty(), "nothing left to skip: {merge:?}");
+    let written = Oma::parse(&bytes).expect("output parses");
+    assert_eq!(text_of(&written.tag, "TIT2").as_deref(), Some("Hua Xin"));
+    assert!(written.tag.pictures().expect("no picture").is_empty());
+    let _ = std::fs::remove_file(&oma);
+}
+
+#[test]
+fn a_usable_flac_cover_survives_the_tolerant_import() {
+    let raw = flac_stream(&[
+        (4, one_track_comment()),
+        (6, flac_picture_body("image/jpeg", TINY_JPEG)),
+    ]);
+    let strict = tag_source::load_bytes(&raw).expect("valid cover imports");
+    let (tag, report) = tag_source::load_bytes_tolerant(&raw).expect("same thing tolerantly");
+
+    assert_eq!(frame_ids(&tag), frame_ids(&strict.0));
+    assert!(report.skipped.is_empty(), "{report:?}");
+    assert!(report.notes.is_empty(), "{report:?}");
+    assert_eq!(tag.pictures().expect("picture")[0].data, TINY_JPEG);
+}
+
+#[test]
+fn mixed_covers_only_lose_the_unusable_one() {
+    let raw = flac_stream(&[
+        (4, one_track_comment()),
+        (6, flac_picture_body("image/gif", TINY_GIF)),
+        (6, flac_picture_body("image/jpeg", TINY_JPEG)),
+    ]);
+    let (tag, report) =
+        tag_source::load_bytes_tolerant(&raw).expect("import tolerates one bad cover");
+
+    let pictures = tag.pictures().expect("one picture kept");
+    assert_eq!(
+        pictures.len(),
+        1,
+        "the good cover is not collateral: {report:?}"
+    );
+    assert_eq!(pictures[0].mime, "image/jpeg");
+    assert_eq!(text_of(&tag, "TALB").as_deref(), Some("1987-2002"));
+    assert_eq!(report.skipped[0].0, "APIC");
+}
+
+#[test]
+fn dropping_a_picture_restores_the_last_block_flag() {
+    let raw = flac_stream(&[
+        (4, one_track_comment()),
+        (6, flac_picture_body("image/gif", TINY_GIF)),
+    ]);
+    let leaner = tag_source::flac_without_unusable_pictures(&raw).expect("picture is dropped");
+
+    let mut kinds = Vec::new();
+    let mut flags = Vec::new();
+    let mut off = 4usize;
+    while off + 4 <= leaner.len() {
+        let header = [
+            leaner[off],
+            leaner[off + 1],
+            leaner[off + 2],
+            leaner[off + 3],
+        ];
+        kinds.push(header[0] & 127);
+        flags.push(header[0] & 128 != 0);
+        let size = u32::from_be_bytes([0, header[1], header[2], header[3]]) as usize;
+        off += 4 + size;
+        if *flags.last().expect("flag pushed") {
+            break;
+        }
+    }
+    assert_eq!(kinds, vec![4], "only the comment block is left");
+    assert_eq!(
+        flags,
+        vec![true],
+        "the surviving tail block closes the stream"
+    );
+    assert_eq!(
+        off,
+        leaner.len(),
+        "and the walk ends exactly at the last byte"
+    );
+
+    // Nothing to do for a foreign container or an already-valid stream.
+    assert!(tag_source::flac_without_unusable_pictures(b"RIFF\x10\x00\x00\x00WAVEfmt ").is_none());
+    let all_valid = flac_stream(&[
+        (4, one_track_comment()),
+        (6, flac_picture_body("image/jpeg", TINY_JPEG)),
+    ]);
+    assert!(tag_source::flac_without_unusable_pictures(&all_valid).is_none());
+}
+
+#[test]
+fn an_unsupported_riff_apic_is_skipped_not_fatal() {
+    // A WAV is allowed to carry any image format in `id3 `, so the strict import
+    // keeps the frame and the target container is the one that refuses it.
+    let raw = wave(
+        &[],
+        &[chunk(
+            b"id3 ",
+            &id3v23(&[
+                frame("TIT2", &text_body("Fancy"), [0, 0]),
+                frame("APIC", &apic_body("image/gif", TINY_GIF), [0, 0]),
+            ]),
+        )],
+        &quiet_pcm(),
+        None,
+    );
+    let (strict, _) = tag_source::load_bytes(&raw).expect("strict keeps the frame");
+    assert_eq!(ids_joined(&strict), "TIT2 APIC");
+
+    let (tag, report) =
+        tag_source::load_bytes_tolerant(&raw).expect("tolerant drops only the cover");
+    assert_eq!(ids_joined(&tag), "TIT2");
+    assert_eq!(report.skipped[0].0, "APIC");
+    assert!(
+        report.notes.iter().any(|note| note.contains("已跳过")),
+        "the drop is explained: {:?}",
+        report.notes
+    );
+
+    let pcm = quiet_pcm();
+    let (wav, _guard) = write_temp("riffart", "wav", &wave(&[], &[], &pcm, None));
+    let oma = temp_path("riffart", "oma");
+    let mut total = 0usize;
+    lp2::encode_wav(&wav, &oma, Some(BLOCKS), &mut total, &mut |_, _, _| {}).expect("encode");
+    let options = ApplyOptions {
+        source: Some(ImportSource::Mapped(&tag)),
+        policy: ImportPolicy::Lenient,
+        padding: Padding::None,
+        ..Default::default()
+    };
+    let (bytes, _) = metadata::apply_ops_report(&std::fs::read(&oma).expect("read oma"), &options)
+        .expect("applies");
+    assert_eq!(
+        Oma::parse(&bytes)
+            .expect("parses")
+            .tag
+            .pictures()
+            .expect("none")
+            .len(),
+        0
+    );
+    let _ = std::fs::remove_file(&oma);
+}
+
+#[test]
+fn the_container_itself_refuses_a_non_jpeg_cover() {
+    // The reason none of the above is a workaround: the EA3 writer has its own
+    // opinion, and that opinion is what the tolerance layer defers to.
+    let mut tag = Tag::new();
+    assert!(tag
+        .set_picture(&Picture {
+            mime: "image/gif".to_string(),
+            kind: 3,
+            description: String::new(),
+            data: TINY_GIF.to_vec(),
+        })
+        .is_err());
+}
+
+#[test]
+fn the_cli_reports_a_bad_cover_as_a_warning() {
+    let exe = env!("CARGO_BIN_EXE_atrac3");
+    let pcm = quiet_pcm();
+    let (wav, _guard) = write_temp("clitol", "wav", &wave(&[], &[], &pcm, None));
+    let oma = temp_path("clitol", "oma");
+    let mut total = 0usize;
+    lp2::encode_wav(&wav, &oma, Some(BLOCKS), &mut total, &mut |_, _, _| {}).expect("encode");
+
+    let flac = flac_stream(&[
+        (4, one_track_comment()),
+        (6, flac_picture_body("image/gif", TINY_GIF)),
+    ]);
+    let (flac_path, flac_guard) = write_temp("clitol", "flac", &flac);
+    let run = std::process::Command::new(exe)
+        .arg("--edit")
+        .arg(&oma)
+        .arg("--metadata-from")
+        .arg(&flac_path)
+        .output()
+        .expect("run the cli");
+    let stdout = String::from_utf8_lossy(&run.stdout).to_string();
+    assert!(
+        run.status.success(),
+        "a bad cover must not fail the run: {stdout}{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(stdout.contains("封面未导入"), "and must say so: {stdout}");
+    assert!(stdout.contains("Hua Xin"), "text tags still land: {stdout}");
+
+    let (gif_path, gif_guard) = write_temp("clitol", "gif", TINY_GIF);
+    let run = std::process::Command::new(exe)
+        .arg("--edit")
+        .arg(&oma)
+        .arg("--cover")
+        .arg(&gif_path)
+        .output()
+        .expect("run the cli");
+    let stdout = String::from_utf8_lossy(&run.stdout).to_string();
+    assert!(
+        run.status.success(),
+        "--cover with an unreadable image must not fail: {stdout}{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(stdout.contains("警告"), "and must warn: {stdout}");
+
+    let run = std::process::Command::new(exe)
+        .arg("--edit")
+        .arg(&oma)
+        .arg("--cover")
+        .arg(&gif_path)
+        .arg("--strict-tags")
+        .output()
+        .expect("run the cli");
+    assert!(
+        !run.status.success(),
+        "--strict-tags keeps the old, loud behaviour"
+    );
+
+    let _ = std::fs::remove_file(&oma);
+    drop((flac_guard, gif_guard));
 }

@@ -138,6 +138,8 @@ const HELP: &str = "\natrac3  ——  纯 Rust 实现的 ATRAC3 (LP2 / LP4) 编�
     -t, --tag K=V       设置文本字段 (title/artist/album/track/... 或原始帧 ID)
     --remove-tag K      删除文本字段 (等价写法 --delete-tag K)
     --cover <路径>      写入封面图片 (JPEG / PNG)
+                        封面写不进目标容器时只警告不失败: 图片能不能落进容器和音频
+                        编码本身是两件事; atrac1 / .aea 容器没有封面区, 从不写封面
     --remove-cover      删除全部封面图片
     --metadata-from <F> 从 FLAC / OMA / ID3v2.3 / WAV 文件导入标签
     --clear-metadata    先清空原有标签再应用以上操作
@@ -148,8 +150,8 @@ const HELP: &str = "\natrac3  ——  纯 Rust 实现的 ATRAC3 (LP2 / LP4) 编�
                         reference = 只导入参考映射表里的字段 (字节级复现)
                         lenient   = 文本与 URL 帧族原样保留, 其余逐条报告
                         auto      = FLAC / OMA / ID3 源用 reference, 其余用 lenient
-    --strict-tags       编码已完成但标签写入失败时返回非零退出码
-                        (默认只警告, 因为音频本身已经完整落盘)
+    --strict-tags       标签 / 封面写入失败时返回非零退出码 (编码与 --edit 均可用)
+                        (默认只警告: 音频本身已经完整落盘)
 
 输入要求: 立体声 / 44100 Hz / PCM 16 bit WAV。
 编码过程以 4096 字节源块流式处理, 内存占用恒定, 输出原子替换。
@@ -1022,8 +1024,8 @@ fn parse_args(argv: &[String]) -> Result<Option<Options>, String> {
     if keep_tags && !matches!(mode, Mode::Encode | Mode::Decode) {
         return Err("--keep-tags 只用于编码或解码".to_string());
     }
-    if strict_tags && mode != Mode::Encode {
-        return Err("--strict-tags 只用于编码".to_string());
+    if strict_tags && !matches!(mode, Mode::Encode | Mode::Edit | Mode::Strip) {
+        return Err("--strict-tags 只用于编码或元数据编辑".to_string());
     }
     if index_used && mode != Mode::ExtractCover {
         return Err("--index 只能与 --extract-cover 同时使用".to_string());
