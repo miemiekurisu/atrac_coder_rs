@@ -1,7 +1,9 @@
 import os, re, sys, json
 
-ROOT = os.environ.get("ATRAC_ROOT") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-CAND = os.path.join(ROOT, "ATRAC3plus_R179_Metadata_M1", "R179_final_audit", "candidate")
+import refs
+
+ROOT = str(refs.ROOT)
+CAND = str(refs.plus_candidate())
 SCOPE_OUT = os.environ.get("PLUS_SCOPE_JSON") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "plus_data_scope.json")
 DEC_ROOTS = ["decoder.py", "decoder_frontend.py", "decoder_stream.py"]
 ENC_ROOTS = ["encoder_candidate.py", "backend.py", "encoder_stream.py",

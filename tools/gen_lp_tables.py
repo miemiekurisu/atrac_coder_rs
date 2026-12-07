@@ -16,19 +16,20 @@ import refs
 
 ROOT = refs.ROOT
 ENGINE = refs.lp2_engine()
-R34 = ENGINE / 'r34_recovery' / 'src'
-DSP = refs.one(ENGINE / 'audio', '*_dsp')
-SYN = ENGINE / 'audio' / 'atrac3_independent' / 'syntax_reference.py'
-ASM = refs.one(ENGINE / 'r34_recovery' / 'reference', '*_17e00_original.asm')
-X87 = R34 / 'x87_runtime_r34.py'
-ENVLP = refs.one(R34, '*_gain_envelope_r34.py')
-POBS = refs.one(R34, '*_parent_observed_r34.py')
-PWS = refs.one(R34, '*_parent_workspace_r34.py')
-INITB = refs.one(ENGINE / 'r36_mode' / 'src', '*_init_band_mode_r36.py')
-PRE15 = refs.one(ENGINE / 'r37_preencode' / 'src', '*_preencode_153a0_r37.py')
-XFRAME = refs.one(ENGINE / 'r36_mode' / 'src', '*_crossframe_mode_r36.py')
-CTOR = refs.one(ENGINE / 'r41_stage04' / 'src', '*_constructor_stage04_r41.py')
-QUANT = refs.one(refs.lp2_allocator_round5(), '*_simd_quantizer.py')
+RECOVERY = refs.lp2_stage('recovery')
+R34 = RECOVERY / 'src'
+DSP = refs.one_dir(ENGINE / 'audio', 'dsp')
+SYN = refs.one_file(ENGINE / 'audio' / 'atrac3_independent', 'syntax_reference')
+ASM = refs.one_file(RECOVERY / 'reference', 'original')
+X87 = refs.one_file(R34, 'x87', 'runtime')
+ENVLP = refs.one_file(R34, 'gain_envelope')
+POBS = refs.one_file(R34, 'parent_observed')
+PWS = refs.one_file(R34, 'parent_workspace')
+INITB = refs.one_file(refs.lp2_stage('mode') / 'src', 'init_band_mode')
+PRE15 = refs.one_file(refs.lp2_stage('preencode') / 'src', 'preencode')
+XFRAME = refs.one_file(refs.lp2_stage('mode') / 'src', 'crossframe_mode')
+CTOR = refs.one_file(refs.lp2_stage('stage04') / 'src', 'constructor_stage04')
+QUANT = refs.one_file(refs.lp2_allocator_round5(), 'quantizer')
 OUT = (Path(sys.argv[1]) if len(sys.argv) > 1
      else ROOT / 'atrac3' / 'src' / 'tables.rs')
 

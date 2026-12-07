@@ -1,4 +1,4 @@
-"""Offline extractor: bake the R179 reference constants into Rust source.
+"""Offline extractor: bake the frozen reference constants into Rust source.
 
 The reference project ships its tables as .bin/.json files.  We are not allowed
 to read those at runtime, so this script turns them into literals inside
@@ -13,9 +13,10 @@ Re-running this file after a reference upgrade regenerates tables.rs.
 """
 import json, os, pathlib, struct, sys
 
-ROOT = pathlib.Path(os.environ.get("ATRAC_ROOT")
-                     or pathlib.Path(__file__).resolve().parents[2])
-CAND = ROOT / "ATRAC3plus_R179_Metadata_M1" / "R179_final_audit" / "candidate"
+import refs
+
+ROOT = refs.ROOT
+CAND = refs.plus_candidate()
 OUT = (pathlib.Path(sys.argv[1]) if len(sys.argv) > 1
        else ROOT / "atrac3" / "src" / "atrac3plus" / "tables.rs")
 
@@ -110,7 +111,7 @@ def lit_rows(vals, fmt):
 
 out = []
 w = out.append
-w("// Generated offline from the frozen R179 reference constants by")
+w("// Generated offline from the frozen reference constants by")
 w("// tools/gen_plus_decoder_tables.py (run: python tools/gen_plus_decoder_tables.py).")
 w("// No file from the reference project is read at runtime: every constant below is a")
 w("// literal.  Byte tables share one hex blob; float tables are plain [f32; N] arrays.")

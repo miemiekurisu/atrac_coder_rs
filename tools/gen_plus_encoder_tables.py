@@ -1,4 +1,4 @@
-"""Generate atrac3/src/atrac3plus/encoder/tables.rs from the frozen R179 constants.
+"""Generate atrac3/src/atrac3plus/encoder/tables.rs from the frozen reference.
 
 The encoder-only table list is derived from work/plus_data_scope.py output so it
 can never drift from the reference import closure.  Every constant becomes a Rust
@@ -6,9 +6,11 @@ literal; nothing is read from the reference project at runtime.
 """
 import collections, hashlib, json, os, struct, sys
 
+import refs
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.environ.get("ATRAC_ROOT") or os.path.dirname(os.path.dirname(HERE))
-CAND = os.path.join(ROOT, "ATRAC3plus_R179_Metadata_M1", "R179_final_audit", "candidate")
+ROOT = str(refs.ROOT)
+CAND = str(refs.plus_candidate())
 SCOPE = os.environ.get("PLUS_SCOPE_JSON") or os.path.join(HERE, "plus_data_scope.json")
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "atrac3", "src", "atrac3plus", "encoder", "tables.rs")
 AUDIT = os.environ.get("PLUS_AUDIT_JSON") or os.path.join(HERE, "plus_encoder_tables_audit.json")
@@ -99,7 +101,7 @@ def sha_lines(lines):
 TABLE_SHA = {}
 part = []
 w = part.append
-w("// Generated offline from the frozen R179 reference constants by")
+w("// Generated offline from the frozen reference constants by")
 w("// tools/gen_plus_encoder_tables.py.  No file from the reference project is")
 w("// read at runtime: every ATRAC3plus encoder constant below is a literal.")
 w("//")

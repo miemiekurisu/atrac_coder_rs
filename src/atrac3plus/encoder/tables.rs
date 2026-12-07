@@ -1,4 +1,4 @@
-// Generated offline from the frozen R179 reference constants by
+// Generated offline from the frozen reference constants by
 // tools/gen_plus_encoder_tables.py.  No file from the reference project is
 // read at runtime: every ATRAC3plus encoder constant below is a literal.
 //

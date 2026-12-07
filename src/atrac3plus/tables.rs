@@ -1,4 +1,4 @@
-// Generated offline from the frozen R179 reference constants by
+// Generated offline from the frozen reference constants by
 // tools/gen_plus_decoder_tables.py (run: python tools/gen_plus_decoder_tables.py).
 // No file from the reference project is read at runtime: every constant below is a
 // literal.  Byte tables share one hex blob; float tables are plain [f32; N] arrays.

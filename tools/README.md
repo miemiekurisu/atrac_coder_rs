@@ -58,7 +58,7 @@ Compare-Object (Get-Content src\tables.rs) (Get-Content work\_chk.rs) -SyncWindo
 
 | 子目录 | 内容 | 是否在自动循环里 |
 | --- | --- | --- |
-| `golden/plus/` | 14 个 `gen_plus_*_golden.py`，直接驱动冻结 R179 candidate 模块 | 是 |
+| `golden/plus/` | 14 个 `gen_plus_*_golden.py`，直接驱动冻结参考的 candidate 模块 | 是 |
 | `golden/metadata/` | 2 个元数据/封面 golden 生成器 | 是 |
 | `golden/probe/` | 10 个采集探针，`import work/plus_harvest` 脚手架 | 否（见下） |
 
