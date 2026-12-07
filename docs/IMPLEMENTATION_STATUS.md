@@ -76,5 +76,13 @@
 - 编码输入要求立体声 / 44.1 kHz / PCM 16 bit WAV；其他格式先由外层解码。
 - SP 裸码流缺少自描述信息，需 `--sp`（必要时 `--sp-tail-zero`、`--input-channels`）提示。
 - EA3 容器不承载 SP 码流。
+- 标签源只认偏移 0 魔数命中的三种形态: FLAC / 带标签 OMA / 纯 ID3v2.3。
+  RIFF/WAV（含内嵌 `id3 ` chunk 与 `LIST/INFO`）、ID3v1、APEv2、MP4 `udta` 不作为标签源；
+  ID3v2.2 与 ID3v2.4 明确拒绝（帧长编码不同，不做兼容猜测）。
+- WAV 只在编码时充当 PCM 载体，其内嵌标签一律丢弃；`--decode` 写出的 WAV 也只有
+  44 字节 canonical 头 + PCM，ea3 标签不向 RIFF 方向映射。当前映射是单向的。
+- 编码与元数据是两段式: 先把音频编码落盘，再应用 `--metadata-from` / `--cover`，
+  因此标签源出错时输出文件已存在但没有标签，进程仍以非 0 退出。
+  详见 `docs/metadata_m1_analysis.md` §10-§12。
 - `src/decoder/` 源自 GPL-3.0-or-later 的 `atrac_decoder` 0.1.1，整个二进制的发布
   许可证随之变为 GPL-3.0-or-later（见 `LICENSE` 与 `Cargo.toml`）。

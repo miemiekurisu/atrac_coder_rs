@@ -131,8 +131,24 @@ full tracks).
 | `--remove-tag K` | delete a text field (alias: `--delete-tag K`) |
 | `--cover <path>` | embed a cover image (JPEG / PNG) |
 | `--remove-cover` | delete all cover images |
-| `--metadata-from <F>` | import tags from a FLAC / OMA / ID3v2.3 file |
+| `--metadata-from <F>` | import tags from a FLAC / tagged `.oma` / bare ID3v2.3 file (see the note below) |
 | `--clear-metadata` | clear the existing tags first, then apply the operations above |
+
+`--metadata-from` sniffs the **first bytes of the file** and never walks a container
+internally, so the accepted set is exactly: `fLaC` (Vorbis comments + pictures), a tagged
+`.oma` (`ea3`/`ID3` prefix), and a bare ID3v2.3 block whose bytes 4-6 are `03 00 00`.
+An untagged `.oma` is accepted and simply contributes nothing. Everything else is
+rejected with `source tags supported for FLAC, OMA/EA3 and plain ID3v2.3 only`:
+RIFF/WAV - including one carrying an embedded `id3 ` chunk or `LIST/INFO` - ID3v1,
+APEv2 and MP4 `udta` are all decodable *audio* inputs but not tag sources, and ID3v2.2 /
+v2.4 is refused outright (v2.4 frame sizes are syncsafe, v2.3 frame sizes are not).
+A WAV with tags is still usable: extract that `id3 ` chunk's payload into `tags.id3`
+and pass the bare tag file instead.
+
+Encoding and tagging are two separate phases - the `.oma` is written first, tags are
+applied afterwards - so a bad `--metadata-from` or `--cover` path leaves an untagged
+output file on disk and still exits non-zero. Check the exit code, not the file's
+existence. See `docs/metadata_m1_analysis.md` §10-§12 for the full mapping rules.
 
 ### Progress and exit codes
 
@@ -256,8 +272,9 @@ feeds the decoded PCM to the encoder over a pipe, so any source format
 (FLAC / APE / MP3 / WAV ...) automatically becomes "decode -> PCM -> encoder" and you
 never have to create a temporary WAV yourself. On the `Other` page untick
 `Transfer metadata (tags)`, `Transfer attached pictures` and
-`Transfer ReplayGain info`: this encoder outputs EA3 header + audio frames only, an
-`.oma` has no tag area, and leaving them ticked raises
+`Transfer ReplayGain info`: by default this encoder writes the 96-byte EA3 header plus
+audio frames and no tag block at all - tags live in the optional `ea3`/ID3v2.3 prefix
+that `--edit` writes - and leaving them ticked raises
 `Unsupported file format : "... .oma"` once the conversion finishes. File mode still
 works as a fallback: `"D:\...\atrac3.exe" --lp2 %s %d` (foobar2000 writes a temporary
 WAV first).
