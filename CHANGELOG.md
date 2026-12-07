@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.1.0
 
 Tag *sources*: `--metadata-from` / `--keep-tags` now understand RIFF/WAVE.  Codec
 paths are untouched and the default output of every mode stays byte-identical
@@ -16,8 +16,10 @@ paths are untouched and the default output of every mode stays byte-identical
   hides the tags.  ID3v2.2 / 2.3 / 2.4 are normalised onto unflagged ID3v2.3 on
   the way in (v2.4 syncsafe frame sizes, extended headers, whole-block
   unsynchronisation); only genuinely irreversible frame flags drop a frame.
-  `LIST/INFO` text is read as Latin-1 and mapped onto standard frames, with
-  unknown keys degraded to `TXXX` rather than lost.
+  `LIST/INFO` text is decoded UTF-8 first and only falls back to Latin-1:
+  RIFF INFO is specified as 8-bit, but the programs that write it today write
+  UTF-8, so the single-byte reading turned CJK fields into mojibake.  Values
+  still map onto standard frames and unknown keys degrade to `TXXX`.
 - Added `ImportPolicy` and `--tag-policy auto|reference|lenient`.  `reference` is
   the default and reproduces the reference whitelist byte for byte; `lenient`
   carries whole `T???`/`W???`/`APIC` families verbatim and reports what it still
@@ -42,10 +44,10 @@ paths are untouched and the default output of every mode stays byte-identical
 - Frozen on purpose: `load_source_tag_bytes` and its error strings, the `src/wav.rs`
   chunk loop, and the 44-byte canonical decode header.  A *standalone* tag file is
   still ID3v2.3-only, and ID3v1 / APEv2 / MP4 `udta` are still not tag sources.
-- Tests: `tests/tag_source.rs`, 13 cases covering the three ID3v2 versions,
-  `LIST/INFO`, description-keyed coexistence, a lying RIFF length, zero behaviour
-  change for the reference containers, and a decoded WAV whose tag chunk a strict
-  parser can still read.
+- Tests: `tests/tag_source.rs`, 14 cases covering the three ID3v2 versions,
+  `LIST/INFO`, a source that mixes UTF-8 and Latin-1 fields, description-keyed
+  coexistence, a lying RIFF length, zero behaviour change for the reference
+  containers, and a decoded WAV whose tag chunk a strict parser can still read.
 - Docs: `docs/metadata_m1_analysis.md` gains §13 and has §10-§12 corrected where
   they stated the pre-change behaviour as fact; drift in the in-document source line
   references is repaired.
