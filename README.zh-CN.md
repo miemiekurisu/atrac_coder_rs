@@ -118,6 +118,25 @@ atrac3.exe --lp4 -q --stdin -o out_lp4.oma      < song06.wav
 | `--remove-cover` | 删除全部封面图片 |
 | `--metadata-from <F>` | 从 FLAC / OMA / ID3v2.3 文件导入标签 |
 | `--clear-metadata` | 先清空原有标签，再应用以上操作 |
+| `--keep-tags` | 编码: 把输入 WAV 的标签带进 `.oma`；解码: 把 `.oma` 标签写进输出 WAV 的 `id3 ` 旁挂块（两者默认关闭 —— 参考实现的输出就是无标签的） |
+| `--tag-policy <P>` | `auto`（默认）/ `reference` / `lenient`，见下方说明 |
+| `--strict-tags` | 编码已完成但标签写入失败时返回非零退出码 |
+
+`--metadata-from` 除参考前端认识的三种容器外，也接受 RIFF/WAVE: WAV 里的内嵌 `id3 `
+块（ID3v2.2 / 2.3 / 2.4 入站时归一化）与 `LIST/INFO`（`INAM`/`IART`/`IPRD` …）都会被读出，
+标签在 `data` 前后都算。参考嗅探路径保持不动，因此那三种源的可接受集合不变: `fLaC`、
+带标签的 `.oma`、以及第 4-6 字节为 `03 00 00` 的裸 ID3v2.3。仍不支持 ID3v1、APEv2、
+MP4 `udta`；**裸标签文件仍然只吃 ID3v2.3** —— 版本归一化只发生在 WAV 内部，上述容器
+仍需把 `id3 ` 块正文切成 `tags.id3` 再喂进去。
+
+`--tag-policy reference` 逐字节复现参考白名单；`lenient` 把文本 / URL / 封面整族原样
+透传，进不了的逐条报告而不是静默丢弃；`auto`（命令行默认）对三种老容器取 `reference`，
+对其余容器取 `lenient`。
+
+编码与元数据是两段式: 先落 `.oma`，之后才写标签。音频已完整落盘时标签路径写错只警告
+并退出 0（昂贵的那一步已经成功），`--strict-tags` 恢复非零退出；输出文件本身写失败始终致命。
+脚本判据请用退出码加 `输出 SHA256`，不是"输出文件存在"。完整映射规则见
+`docs/metadata_m1_analysis.md` §10-§13。
 
 ### 进度与退出码
 

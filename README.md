@@ -133,22 +133,33 @@ full tracks).
 | `--remove-cover` | delete all cover images |
 | `--metadata-from <F>` | import tags from a FLAC / tagged `.oma` / bare ID3v2.3 file (see the note below) |
 | `--clear-metadata` | clear the existing tags first, then apply the operations above |
+| `--keep-tags` | encode: carry the input WAV's tags into the `.oma`; decode: write the `.oma` tags into an `id3 ` chunk of the output WAV (both off by default - the reference output is untagged) |
+| `--tag-policy <P>` | `auto` (default) / `reference` / `lenient` - see below |
+| `--strict-tags` | exit non-zero when encoding finished but the tags could not be written |
 
-`--metadata-from` sniffs the **first bytes of the file** and never walks a container
-internally, so the accepted set is exactly: `fLaC` (Vorbis comments + pictures), a tagged
-`.oma` (`ea3`/`ID3` prefix), and a bare ID3v2.3 block whose bytes 4-6 are `03 00 00`.
-An untagged `.oma` is accepted and simply contributes nothing. Everything else is
-rejected with `source tags supported for FLAC, OMA/EA3 and plain ID3v2.3 only`:
-RIFF/WAV - including one carrying an embedded `id3 ` chunk or `LIST/INFO` - ID3v1,
-APEv2 and MP4 `udta` are all decodable *audio* inputs but not tag sources, and ID3v2.2 /
-v2.4 is refused outright (v2.4 frame sizes are syncsafe, v2.3 frame sizes are not).
-A WAV with tags is still usable: extract that `id3 ` chunk's payload into `tags.id3`
-and pass the bare tag file instead.
+`--metadata-from` accepts a RIFF/WAVE as well as the three containers the reference
+frontend knew about. A WAV is walked for an embedded `id3 ` chunk (ID3v2.2, 2.3 and 2.4
+are normalised on the way in) and for `LIST/INFO` (`INAM`/`IART`/`IPRD` ...), and tags
+may sit either side of `data`. The reference sniffing path is untouched, so the accepted
+set there is unchanged: `fLaC` (Vorbis comments + pictures), a tagged `.oma`
+(`ea3`/`ID3` prefix), and a bare ID3v2.3 block whose bytes 4-6 are `03 00 00`; an
+untagged `.oma` is accepted and contributes nothing. Still not tag sources: ID3v1, APEv2
+and MP4 `udta`, and a *standalone* tag file is still ID3v2.3-only - version normalisation
+only happens inside a WAV. Extracting an `id3 ` chunk into `tags.id3` remains the
+workaround for those containers.
+
+`--tag-policy reference` reproduces the reference whitelist byte for byte and is the
+default for `--metadata-from` on FLAC / OMA / ID3 sources. `lenient` carries whole frame
+families (`T???` / `W???` / `APIC`) verbatim and names everything that still cannot be
+imported instead of dropping it in silence. `auto` - the command-line default - picks
+`reference` for the three legacy containers and `lenient` for anything newer.
 
 Encoding and tagging are two separate phases - the `.oma` is written first, tags are
-applied afterwards - so a bad `--metadata-from` or `--cover` path leaves an untagged
-output file on disk and still exits non-zero. Check the exit code, not the file's
-existence. See `docs/metadata_m1_analysis.md` §10-§12 for the full mapping rules.
+applied afterwards. Once the audio is on disk a bad `--metadata-from` or `--cover` path
+warns and still exits 0, because the expensive part succeeded; `--strict-tags` restores a
+non-zero exit. A failure to write the output file itself is always fatal. Check the exit
+code and `输出 SHA256`, not the file's existence. See
+`docs/metadata_m1_analysis.md` §10-§13 for the full mapping rules.
 
 ### Progress and exit codes
 

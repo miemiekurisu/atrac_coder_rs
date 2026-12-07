@@ -1,5 +1,55 @@
 # Changelog
 
+## Unreleased
+
+Tag *sources*: `--metadata-from` / `--keep-tags` now understand RIFF/WAVE.  Codec
+paths are untouched and the default output of every mode stays byte-identical
+(bit-1:1) to the frozen reference; everything below is additive or opt-in.
+
+- Fixed: `--metadata-from input.wav` used to fail *after* the encode, with
+  `source tags supported for FLAC, OMA/EA3 and plain ID3v2.3 only`, because tag
+  discovery sniffed three magic numbers at offset 0 and never walked a container.
+  The frame model and the EA3 wrapper were never the problem.
+- New `src/tag_source.rs`: RIFF/WAVE discovery.  An embedded `id3 ` chunk and
+  `LIST/INFO` are both read, either side of `data`; the walk is bounded by the
+  real file length so a top-level RIFF length written short by a tagger no longer
+  hides the tags.  ID3v2.2 / 2.3 / 2.4 are normalised onto unflagged ID3v2.3 on
+  the way in (v2.4 syncsafe frame sizes, extended headers, whole-block
+  unsynchronisation); only genuinely irreversible frame flags drop a frame.
+  `LIST/INFO` text is read as Latin-1 and mapped onto standard frames, with
+  unknown keys degraded to `TXXX` rather than lost.
+- Added `ImportPolicy` and `--tag-policy auto|reference|lenient`.  `reference` is
+  the default and reproduces the reference whitelist byte for byte; `lenient`
+  carries whole `T???`/`W???`/`APIC` families verbatim and reports what it still
+  cannot import.  Every source field is accounted for in a `SourceReport`
+  (`containers` / `mapped` / `carried` / `skipped` / `notes`).
+- Added `--keep-tags`: carry the input WAV's tags into the `.oma`, and write the
+  `.oma` tags back into an `id3 ` chunk of a decoded WAV.  Off by default - the
+  reference emits untagged output - so an encode whose input does have tags prints
+  a one-line hint naming the containers found instead of silently deciding.
+- Added `--strict-tags`.  Once the audio is fully on disk, a tag failure now warns
+  and exits 0 rather than discarding a complete encode with a non-zero status;
+  `--strict-tags` restores the old exit code, and a failure to write the output
+  file itself remains fatal.
+- Fixed: `TXXX` / `COMM` / `USLT` were deduplicated by frame ID alone, so
+  `IENG`, `ISFT` and `IKEY` - three different `TXXX` frames - evicted one another
+  with a misleading "already provided" note.  Frames are now keyed by
+  (ID, description), matching how LAME models a frame and how rune addresses
+  freeform values.
+- Fixed: the ID3v2.3/v2.4 frame-flag mask conflated safe and unsafe bits.  v2.4
+  grouping (0x08) is reversible and is now preserved, while v2.4 frame-level
+  unsynchronisation (0x40) is not and is now refused.
+- Frozen on purpose: `load_source_tag_bytes` and its error strings, the `src/wav.rs`
+  chunk loop, and the 44-byte canonical decode header.  A *standalone* tag file is
+  still ID3v2.3-only, and ID3v1 / APEv2 / MP4 `udta` are still not tag sources.
+- Tests: `tests/tag_source.rs`, 13 cases covering the three ID3v2 versions,
+  `LIST/INFO`, description-keyed coexistence, a lying RIFF length, zero behaviour
+  change for the reference containers, and a decoded WAV whose tag chunk a strict
+  parser can still read.
+- Docs: `docs/metadata_m1_analysis.md` gains §13 and has §10-§12 corrected where
+  they stated the pre-change behaviour as fact; drift in the in-document source line
+  references is repaired.
+
 ## 2.0.2
 
 Licensing notice only.  No codec and no command-line behaviour changed; every

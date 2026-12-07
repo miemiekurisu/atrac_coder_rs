@@ -157,8 +157,12 @@ APIC data = encoding(1) + mime(ASCII, NUL 结尾) + picture type(1) + descriptio
 
 ## 10. 标签源支持矩阵（--metadata-from）
 
+本节是**参考基线**的快照，也就是 `ImportPolicy::Reference` 这条路: `atrac3encoder.exe`
+和本项目的字节级复现都走它，下面的魔数表一个字没改。§13 记录了后来叠在上面的容器
+发现层（`--tag-policy auto` 的默认行为），以及它把本节哪几条结论作废了。
+
 `load_source_tag_bytes` 只嗅探字节流**偏移 0 的魔数**，不扫描容器内部，也从不看扩展名
-（src/metadata.rs:863）。判定按下列顺序，第一条命中即返回:
+（src/metadata.rs:887）。判定按下列顺序，第一条命中即返回:
 
 | 源形态 | 嗅探条件 | 结果 |
 | --- | --- | --- |
@@ -168,21 +172,25 @@ APIC data = encoding(1) + mime(ASCII, NUL 结尾) + picture type(1) + descriptio
 | 纯 ID3v2.3 | 前 3 字节 `ID3` 且第 4-6 字节恰为 `03 00 00` | 可用 |
 | 其它一切 | — | `source tags supported for FLAC, OMA/EA3 and plain ID3v2.3 only` |
 
-明确不作为标签源（全部落到最后一行报错）:
+参考策略下明确不作为标签源（全部落到最后一行报错）:
 
-- RIFF/WAVE: 既不读内嵌 `id3 ` chunk，也不读 `LIST/INFO`（INAM/IART/IPRD…）。
-  WAV 作**编码输入**完全支持，但它的标签在编码时被整体丢弃 —— `src/wav.rs:105` 的
-  chunk 循环只登记 `fmt ` 与 `data`，遇到 `data` 即 break，其余 chunk 连正文都不读。
+- RIFF/WAVE: `load_source_tag_bytes` 既不读内嵌 `id3 ` chunk，也不读 `LIST/INFO`
+  （INAM/IART/IPRD…），整个容器直接报错。WAV 作**编码输入**一直是完全支持的，但参考
+  前端用 `wave.open` 只取 PCM，`src/wav.rs:111` 的 chunk 循环只登记 `fmt ` 与 `data`，
+  遇到 `data` 即 break，其余 chunk 连正文都不读 —— 标签是"没人去读"，不是"读了丢掉"。
+  这一条由 src/tag_source.rs 的发现层补上，PCM 读取路径保持原样（见 §13）。
 - ID3v1（尾部 128 B）、APEv2（尾部 `APETAGEX`）、MP4/M4A 的 `udta`。
 - ID3v2.2 与 ID3v2.4: `parse_prefix` 要求第 4-6 字节恰为 `[03,00,00]`，否则报
   `only unflagged ea3/ID3 v2.3 supported; no unsynchronisation, extended header or v2.4`。
   拒 v2.4 不只是版本串问题 —— v2.4 帧长是 syncsafe，v2.3 帧长是普通大端
   （本实现沿用 v2.3 约定），混读会把帧边界算错，所以这里没有"顺手兼容"的余地。
+  发现层没有动 `parse_prefix`: 归一化只发生在 RIFF `id3 ` 旁挂块内部，把一份 v2.4
+  标签单独存成裸标签文件喂 `--metadata-from`，仍然吃这条错误。
 
-不改代码的绕法: 把标签从源容器里切出来，作为**裸 ID3v2.3 文件**喂进去。
-WAV 内嵌 `id3 ` chunk 时取该 chunk 正文另存为 `tags.id3`，再
-`--edit out.oma --metadata-from tags.id3`。实测全帧字节保真、`payload_sha256` 不变，
-`--metadata-from` 也接受这种没有容器外壳的裸标签文件。
+不改代码的绕法（对 M4A / ID3v1 / APEv2 仍然有效；WAV 已不再需要）: 把标签从源容器里
+切出来，作为**裸 ID3v2.3 文件**喂进去。WAV 内嵌 `id3 ` chunk 时取该 chunk 正文另存为
+`tags.id3`，再 `--edit out.oma --metadata-from tags.id3`。实测全帧字节保真、
+`payload_sha256` 不变，`--metadata-from` 也接受这种没有容器外壳的裸标签文件。
 
 ## 11. 转换层的映射语义（问题最集中的一段）
 
@@ -197,11 +205,13 @@ WAV 内嵌 `id3 ` chunk 时取该 chunk 正文另存为 `tags.id3`，再
    - `--tag K=V`: 同样归一化 enc=2 UTF16BE；COMM / USLT 前缀固定 `b"eng\0\0"`，
      即 `--tag comment=…` 的内容永远落在"描述为空、正文在第二段"的位置。
    同一个逻辑字段从 FLAC 来和从 ID3 来，落盘字节可以完全不同。
-2. **合并有白名单，白名单之外静默丢弃**（`apply_ops`，src/metadata.rs:1004）。
+2. **合并有白名单，白名单之外静默丢弃**（`apply_ops_report`，src/metadata.rs:1113）。
    可搬运的只有: TEXT_FIELDS 的 18 个帧 ID（TIT2 TPE1 TALB TPE2 TRCK TPOS TYER TCON
    TCOM TEXT TCOP TPUB TSRC TIT3 TIT1 TBPM COMM USLT）、APIC、以及 `flags[1] == 0` 的 TXXX。
    其余源帧（TDRC / TDOR / TLEN / TENC / WXXX / PRIV / POPM / RVA2 / CHAP…）
    既不报错也不提示，直接不进目标文件。
+  "静默"只属于 `ImportPolicy::Reference`（= `atrac3encoder.exe` 行为）:
+  `--tag-policy lenient` 下这些帧要么整族透传，要么逐条出现在 `skipped` 里（见 §13.6）。
 3. **v2.4 的日期不会降级**: 参考只做 v2.3 帧，日期一律 TYER；v2.4 源的 TDRC
    不在白名单里，也不会自动转成 TYER，导入前需要调用方自己转。
 4. **同 ID 多值按 ID 去重后处理**: 首帧走 `replace`（顶掉目标同 ID 旧帧），其余 append。
@@ -220,19 +230,20 @@ WAV 内嵌 `id3 ` chunk 时取该 chunk 正文另存为 `tags.id3`，再
    `to_frame` 才用 `check_picture` 校验。于是声明 `image/webp`、或声明与内容不符的
    FLAC 封面会让整个 `--metadata-from` 失败，而不是降级或跳过。
 9. **编码与元数据是两段式**: 先把音频编码落盘，之后才读 `--metadata-from` / `--cover`
-   （src/main.rs:288）。标签源出错时输出文件已存在且没有标签，进程仍以非 0 退出；
-   脚本不要把"输出文件存在"当成功判据。
+   （src/main.rs:316）。这个顺序没改，改的是判据: 参考实现让标签源错误以非 0 退出，
+   本项目在**音频已完整落盘**时默认只警告 + 退出 0（`--strict-tags` 恢复旧行为）。
+   无论哪种，脚本都不要把"输出文件存在"当成功判据 —— 用退出码加 `输出 SHA256`（见 §13.7）。
 
 ## 12. ATRAC1 / ATRAC3 / ATRAC3plus 的元数据能力矩阵
 
 三个族的标签面完全不同，不能拿一张图套三家。
 
-| 族 | 容器 | 本仓库识别条件（`Oma::parse`，src/metadata.rs:703） | 元数据能力 |
+| 族 | 容器 | 本仓库识别条件（`Oma::parse`，src/metadata.rs:727） | 元数据能力 |
 | --- | --- | --- | --- |
 | ATRAC3 LP2 132 k | EA3/OMA | 音频头 `EA3\x01\x00\x60\xff\xff` + format param `00 00 20 30`（4 字节全等） | 读 / 写 / 清 / 封面 / 导出，全支持 |
 | ATRAC3 LP4 66 k | EA3/OMA | 同上 + format param `00 02 20 18`（4 字节全等） | 同上 |
 | ATRAC3plus 10 档 | EA3/OMA | param 首字节 `01` 且 `profile >> 10 == 10` 且帧长落在 `PLUS_FRAME_BYTES` | 同上，但整条 3plus 管线硬绑立体声 44.1 kHz（src/atrac3plus/stream.rs:299） |
-| ATRAC1 / SP | AEA / 裸码流 | `--sp` 人工提示，仅解码路径 | **无标签面**: 没有 EA3 头就没有标签块 |
+| ATRAC1 / SP | AEA / 裸码流 | `--sp` 人工提示，仅解码路径 | **无标签面**: 没有 EA3 头就没有标签块，只能靠外层 RIFF 容器的 `id3 ` 旁挂块 |
 
 - format param 位于 96 字节音频头的 offset 32..36，首字节是 codec family id。
   ffmpeg 的 omadec 同样以 `buf[32]` 分流 ATRAC3 / ATRAC3+ / MP3 / LPCM，其自述支持面
@@ -241,7 +252,143 @@ WAV 内嵌 `id3 ` chunk 时取该 chunk 正文另存为 `tags.id3`，再
   ATRAC3 param 取值都直接得到 `unsupported codec profile: <hex>`，即使码流本身可解。
   这也是"标签编辑工具打不开某个 .oma"最常见的真实原因，跟标签本身无关。
 - SP 的元数据只能靠外层容器（RIFF/WAV）携带，而本项目编码输入要求 44.1 kHz 立体声
-  16 bit PCM WAV 且丢弃 WAV 内标签；`EA3 容器不承载 SP 码流`（src/decode.rs:380）。
-- 解码方向同样不映射: `--decode` 输出的是 44 字节 canonical 头 + PCM
-  （`wav_header`，src/decode.rs:656），不会把 ea3 标签转成 `id3 ` chunk 或 `LIST/INFO`。
-  映射目前是单向的 —— 导入有路，导出无路。
+  16 bit PCM WAV 且默认丢弃 WAV 内标签（`--keep-tags` 是唯一例外，见 §13）；
+  `EA3 容器不承载 SP 码流`（src/decode.rs:383）。
+- 解码方向的映射同样默认关闭: `--decode` 输出 44 字节 canonical 头 + PCM
+  （`wav_header`，src/decode.rs:659）。加 `--keep-tags` 才走
+  `wav_header_with_tags`（src/decode.rs:683），把标签序列化成 `ID3` 前缀的 `id3 `
+  旁挂块挂在 `data` 之后。参考实现的 `--decode` 输出是无标签的 44 字节头，
+  所以这个开关默认关。AEA / 裸码流没有标签可取，只出一句提示而不失败。
+  写回只生成 `id3 ` chunk，不生成 `LIST/INFO`: 同一份信息写两遍会让严格解析器
+  看到两个真相，而 `id3 ` 是 foobar2000、ffmpeg 都会读的那一个。
+
+## 13. 发现层与转换层（RIFF 标签支持的落地方式）
+
+### 13.1 触发点与真正的病灶
+
+`atrac3 --metadata-from input.wav --lp2 input.wav -o output.oma` 在**编码进度条走满、
+音频完整落盘之后**才报 `source tags supported for FLAC, OMA/EA3 and plain ID3v2.3
+only`。病灶不在帧模型，也不在转换:
+
+- `load_source_tag_bytes`（src/metadata.rs:887）只嗅探偏移 0 的魔数，RIFF 连门都进不来。
+- `src/wav.rs:111` 的 chunk 循环遇到 `data` 即 break，`id3 `/`LIST/INFO` 根本没被读过。
+
+也就是说**帧格式和 EA3 封装从来不是问题** —— 把同一批帧切成裸 ID3v2.3 文件喂
+`--metadata-from`，全帧字节保真、`payload_sha256` 不变。缺的只有"从容器里把标签找出来"
+这一层，所以新增 src/tag_source.rs 承担发现与归一化，`load_source_tag_bytes` 与
+`src/wav.rs` 一个字节都没动（PCM 读取路径同样属于 1:1 复现范围）。
+
+### 13.2 两个参照系实际做了什么
+
+**LAME 3.100**（`/private/tmp/lame_dl/lame-3.100`）:
+
+- frontend/get_audio.c:2036 起，读输入时 `while (buf[0]=='I' && buf[1]=='D' &&
+  buf[2]=='3')` 循环吃掉头部 ID3v2，把 **10 字节头 + 帧体原样**存进
+  `global.in_id3v2_tag`，不解析、不规范化。
+- frontend/lame_main.c:412-421: 用户**没有**指定任何标签字段时，直接把这块原始字节
+  `fwrite` 到输出；指定了才写 LAME 自己序列化的标签。即**默认自动搬运 + 显式覆盖**。
+- frontend/get_audio.c:769-771 的注释直说: 要按 `num_samples` 精确收口，"因为 .wav/.aiff
+  在末尾带 id3 或其它标签"。标签在 `data` 之后是**合法布局**，不是需要报错的损坏。
+- libmp3lame/id3tag.h:34 的 `FrameDataNode` 用 `fid` + `dsc`(描述) + `txt` 三段建模，
+  描述是**帧身份的一部分**，因此多个 `TXXX` 天然共存；版本与容器差异收敛在
+  `id3tag_spec` 这一个模型里，而不是每张源表各写一套。
+
+**rune**（`/private/tmp/rune_probe`，已获授权参照）:
+
+- metadata/src/reader.rs:18-40: 每个容器拼出的**别名**统一投影到一个规范字段，
+  例如 `"DISCSUBTITLE" | "TXXX:DISCSUBTITLE" | "TSST" -> disc_subtitle`；
+  metadata/src/resolve.rs:176 把 `TXXX:` / `----:com.apple.iTunes:` / `freeform:`
+  当成同一个自由字段族 —— 也就是按 **(帧 ID, 短描述)** 寻址，而不是按帧 ID。
+- metadata/src/cover_art.rs:104 与 :177 判断图片一律 `image::load_from_memory`
+  **解码字节**，不信任何声明的 mime。
+
+> 注意别把 rune 的投影层当成搬运层: metadata/src/reader.rs:19 的默认黑名单是
+> `["encoded_by", "encoder", "comment", "description"]`，那是**检索索引**在丢弃噪声，
+> 不代表它做文件到文件复制时会丢这些字段。本项目取的是它的**寻址方式**，不是它的取舍表。
+
+### 13.3 采纳了什么、故意没采纳什么
+
+| 共识 | 本项目 | 说明 |
+| --- | --- | --- |
+| 标签在 `data` 之后合法 | 采纳 | `walk`（src/tag_source.rs:248）不在 `data` 处 break |
+| 描述是帧身份的一部分 | 采纳 | `frame_slot`（src/tag_source.rs:293）按 (ID, 描述) 定冲突 |
+| 图片按字节嗅探 | 采纳 | `--cover` 走 `Picture::from_bytes` 魔数嗅探，不碰 §11 第 8 条那个 FLAC 声明坑 |
+| 未知帧宁缺勿猜，但必须说话 | 采纳 | `SourceReport::skipped` 逐条给原因，绝不静默 |
+| 输入标签默认自动搬运 | **未采纳** | 见下 |
+| 显式标签整块替换源标签 | 改得更细 | 本项目按字段合并: 源标签先进, `--tag` 后覆盖 |
+
+未采纳"自动搬运"的原因很硬: golden 语料的期望输出就是无标签 OMA，
+默认改写输出内容会让字节级 1:1 复现失效。折中方案是 `--keep-tags` 显式开关 +
+编码完成后一句 stderr 提示（src/cli_plus.rs:190 `keep_tags_hint`），提示只在输入**确实**
+带标签时出现，无标签输入的 CLI 输出与参考实现保持一致。
+
+### 13.4 发现层的规则
+
+`load_file`（src/tag_source.rs:174）先试 RIFF 魔数，不是 RIFF 就整块交给
+`load_source_tag_bytes` —— FLAC / OMA / 裸 ID3v2.3 的行为因此逐字节不变。
+
+- 遍历范围取**文件实际长度**而非 RIFF 声明长度。真实文件常见"事后打标签的工具把顶层
+  长度写短"，声明长度越界时截断并在报告里写一条 note。
+- 内层块声明长度越过可用范围时**停止遍历并说明**，不猜下一个块边界。
+- `id3 ` chunk 名字判定容忍 `ID3 `/`id3 `/尾部空格（`is_id3_chunk`，src/tag_source.rs:284）。
+- 块数与单块字节都有上限（src/tag_source.rs:19-23），损坏文件不会让循环失去边界。
+- 认出是 WAV 但一个标签块都没有 → `输入 WAV 不含 id3 或 LIST/INFO 标签块`，
+  与参考的三魔数错误区分开，便于判断"格式没认出来"和"确实没标签"。
+
+### 13.5 归一化到无标志 ID3v2.3
+
+目标容器只接受无标志 ID3v2.3 帧（§2、§11 第 5 条），所以入站一律先降级:
+
+- **v2.2**: 三字 ID 经 `expand_v22`（src/tag_source.rs:476）展开；`PIC` 的三字符图片格式
+  展开成 MIME（`mime_for`，:556）；`COM`/`COM` 系注释帧补空短描述凑出 v2.3 布局
+  （`comment_from_v22`，:583）。v2.2 只定义 Latin-1 与带 BOM 的 UTF-16。
+- **v2.4**: 帧长按 syncsafe 解（v2.3 是普通大端，混读必然错位），扩展头跳过。
+- **标志位**: 只有"无法还原"的才丢帧 —— v2.4 掩码 `0x70`（帧级 unsync / 压缩 / 加密），
+  v2.3 掩码 `0xC0`（压缩 / 加密）。保留位、分组位（含 v2.4 的 `0x08`）、未压缩位对无标志
+  目标容器无意义，清零并汇总成一条 note。掩码写错的方向性很危险: 多清会误丢可还原的帧，
+  少清会把不可还原的帧当正常帧搬走。
+- **整块 unsynchronisation**: 头部标志置位时先做 `FF 00` -> `FF`（`desynchronise`，:371）。
+- **`LIST/INFO`**: 文本按 **Latin-1** 入（RIFF INFO 是 8-bit），统一写成 enc=2 UTF16BE。
+  标准键映射见 `info_mapping`（:598）；`IENG`/`ISFT`/`IKEY` 落带描述的 `TXXX`，
+  表外的键落 `TXXX:<小写键名>`，**不静默丢**；空字段丢，但进 `skipped`。
+
+### 13.6 三种策略
+
+| `--tag-policy` | 行为 |
+| --- | --- |
+| `reference`（默认） | §11 那张白名单，表外静默丢弃 —— golden 复现依赖它 |
+| `lenient` | 文本/URL/封面族（`T???`/`W???`/`APIC`）整族原样透传，其余逐条报告（src/metadata.rs:1181） |
+| `auto`（CLI 默认） | FLAC / OMA / ID3 源 → `reference`；RIFF 等新容器 → `lenient` |
+
+`auto` 的理由: 老容器已有 golden 语料约束，不能改；RIFF 是新增能力，没有历史包袱，
+按 LAME/rune 共识走"多保留 + 多报告"。`--inspect` 从来不是标签全集（§11 第 6 条），
+`lenient` 把"没进来的东西"从沉默变成一条 `跳过 <ID>: <原因>`。
+
+### 13.7 失败语义与开关
+
+| 开关 | 语义 |
+| --- | --- |
+| `--keep-tags` | 编码: 输入 WAV 的标签带进 `.oma`；解码: `.oma` 标签写进输出 WAV 的 `id3 ` 块。输入实际无标签时自动关掉，不为空标签重写输出文件 |
+| `--tag-policy <P>` | 见 §13.6 |
+| `--strict-tags` | 编码已完成但标签写入失败时返回非零 |
+
+编码与元数据是两段式（§11 第 9 条），这个顺序不能改。改的是判据: **音频已经完整落盘**
+时标签失败默认只警告 + 退出 0，因为重跑一遍代价是整段编码；错误串以 `写入 ` 开头的
+（输出文件本身没写成）仍然致命；`--edit` 的唯一职责就是改标签，所以它照旧硬失败。
+脚本判据仍应是退出码 + `输出 SHA256`，不是"输出文件存在"。
+
+优先级固定: `--clear-metadata` → 源标签导入 → `--tag` 覆盖 → 封面（§6 的
+`apply_ops` 顺序）。`--keep-tags` 与 `--metadata-from` 同时给出时后者胜出。
+
+### 13.8 现在仍然不支持的
+
+- MP4/M4A `udta`、ID3v1、APEv2 —— 和以前一样，只有一段裸 ID3v2.3 绕法（§10 末）。
+- **裸标签文件仍然只吃 ID3v2.3**: v2.2/v2.4 的归一化只发生在 RIFF `id3 ` 块内部，
+  把 v2.4 标签单独存成文件喂 `--metadata-from` 仍吃 `parse_prefix` 那条错误。
+- 导出不生成 `LIST/INFO`（只写 `id3 `），理由见 §12 末条。
+- 3plus 的 EA3 标签面与 ATRAC3 完全同构（§12），所以本层的产出对三个族通用；
+  ATRAC1/SP 依旧只能靠外层 RIFF 承载，`Container::Aea`/`Raw` 只出一句提示不失败
+  （src/decode.rs:695）。
+
+回归测试见 tests/tag_source.rs（13 个用例，覆盖 v2.2/v2.3/v2.4、`LIST/INFO`、
+描述键共存、说谎的 RIFF 长度、参考容器零行为变化、解码回程可被严格解析器读取）。

@@ -6,6 +6,13 @@
 //! JPEG/PNG `APIC` pictures and FLAC/Vorbis comment import.  Unknown frames
 //! are preserved byte for byte.  Error strings are reproduced verbatim so the
 //! Rust behaviour can be diffed against the reference golden case container.
+//!
+//! The reference only ever saw three source containers, so everything that
+//! maps *between* containers lives in [`crate::tag_source`] plus the additive
+//! [`ImportPolicy`]/[`MergeReport`] layer below.  With the default
+//! [`ImportPolicy::Reference`] every byte of the reference path is unchanged;
+//! [`ImportPolicy::Lenient`] applies the family rule (any `T???`/`W???`/`APIC`
+//! frame is carried verbatim) and reports instead of silently dropping.
 
 use crate::sha256::Sha256;
 use std::fs;
@@ -82,13 +89,13 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hasher.finish_hex()
 }
 
-fn slice_at(bytes: &[u8], start: usize, len: usize) -> &[u8] {
+pub(crate) fn slice_at(bytes: &[u8], start: usize, len: usize) -> &[u8] {
     let begin = start.min(bytes.len());
     let end = begin.saturating_add(len).min(bytes.len());
     &bytes[begin..end]
 }
 
-fn be_u24(bytes: &[u8]) -> usize {
+pub(crate) fn be_u24(bytes: &[u8]) -> usize {
     ((bytes[0] as usize) << 16) | ((bytes[1] as usize) << 8) | bytes[2] as usize
 }
 
@@ -122,7 +129,7 @@ pub fn sync_decode(bytes: &[u8]) -> MetaResult<usize> {
         | bytes[3] as usize)
 }
 
-fn latin1_decode(bytes: &[u8]) -> String {
+pub(crate) fn latin1_decode(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| *byte as char).collect()
 }
 
@@ -132,7 +139,7 @@ fn latin1_encode(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-fn utf16be_encode(text: &str) -> Vec<u8> {
+pub(crate) fn utf16be_encode(text: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len() * 2);
     for unit in text.encode_utf16() {
         out.extend_from_slice(&unit.to_be_bytes());
@@ -208,7 +215,7 @@ pub fn split_encoded(enc: u8, bytes: &[u8]) -> MetaResult<(Vec<u8>, Vec<u8>)> {
     }
     Err("missing encoded terminator".to_string())
 }
-fn is_frame_id(id: &str) -> bool {
+pub(crate) fn is_frame_id(id: &str) -> bool {
     id.len() == 4
         && id
             .bytes()
@@ -567,10 +574,22 @@ impl Tag {
     }
     /// Serialise the tag block; an untouched parsed tag is returned verbatim.
     pub fn serialize(&self, padding: Padding) -> MetaResult<Vec<u8>> {
+        self.serialize_with_magic(padding, &EA3_MAGIC)
+    }
+
+    /// Serialise with an explicit 3-byte block prefix.
+    ///
+    /// The prefix belongs to the *destination container*: a `.oma` always
+    /// carries `ea3`, while a WAV `id3 ` chunk requires `ID3`.  `serialize`
+    /// keeps requesting `ea3` so reference output stays byte-identical.
+    pub fn serialize_with_magic(&self, padding: Padding, magic: &[u8; 3]) -> MetaResult<Vec<u8>> {
         if let Some(original) = &self.original {
             if self.frames == self.original_frames {
                 return Ok(original.clone());
             }
+        }
+        if magic != &EA3_MAGIC && magic != &ID3_MAGIC {
+            return Err("标签块前缀只能是 ea3 或 ID3".to_string());
         }
         if self.frames.is_empty() {
             return Ok(Vec::new());
@@ -588,7 +607,8 @@ impl Tag {
         };
         let size = sync_encode(total as i64 - 10)?;
         let mut out = Vec::with_capacity(total);
-        out.extend_from_slice(b"ea3\x03\x00\x00");
+        out.extend_from_slice(magic);
+        out.extend_from_slice(&[0x03, 0x00, 0x00]);
         out.extend_from_slice(&size);
         out.extend_from_slice(&body);
         out.resize(total, 0);
@@ -977,7 +997,7 @@ pub fn load_source_tag(path: &Path) -> MetaResult<Tag> {
 #[derive(Clone, Debug, Default)]
 pub struct ApplyOptions<'a> {
     /// Source container to import tags from (`--metadata-from`).
-    pub source: Option<&'a [u8]>,
+    pub source: Option<ImportSource<'a>>,
     /// Text fields to set, or delete when the value is `None`.
     pub tags: Vec<(String, Option<String>)>,
     /// Cover picture to install (`--cover`).
@@ -988,6 +1008,78 @@ pub struct ApplyOptions<'a> {
     pub clear: bool,
     /// Trailing padding policy.
     pub padding: Padding,
+    /// How to treat frames the reference mapping table does not know.
+    pub policy: ImportPolicy,
+}
+
+/// How a source frame outside the reference mapping table is treated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ImportPolicy {
+    /// `atrac_metadata.py` behaviour: import mapped fields only and drop the
+    /// rest in silence.  The golden byte-for-byte replay relies on it, so it
+    /// stays the default.
+    #[default]
+    Reference,
+    /// LAME/rune consensus behaviour: admit whole frame *families*
+    /// (`T???`, `W???`, `APIC`) verbatim and put everything that is still not
+    /// imported into the [`MergeReport`] instead of swallowing it.
+    Lenient,
+}
+
+/// Where `--metadata-from` gets its frames.
+#[derive(Clone, Copy, Debug)]
+pub enum ImportSource<'a> {
+    /// Reference semantics: raw FLAC / OMA-EA3 / plain ID3v2.3 bytes, parsed
+    /// by [`load_source_tag_bytes`] with the frozen error strings.
+    ReferenceBytes(&'a [u8]),
+    /// Output of [`crate::tag_source`], which already discovered the tag
+    /// inside its real container and mapped it onto ID3v2.3 frames.
+    Mapped(&'a Tag),
+}
+
+/// What an import actually did, so that no source field vanishes silently.
+#[derive(Clone, Debug, Default)]
+pub struct MergeReport {
+    /// Frames copied into the destination tag, in import order.
+    pub adopted: Vec<String>,
+    /// Frame id (or source key) and the reason it did not make it.
+    pub skipped: Vec<(String, String)>,
+    /// Free-form remarks worth showing next to the tag summary.
+    pub notes: Vec<String>,
+}
+
+impl MergeReport {
+    fn adopt(&mut self, id: &str) {
+        self.adopted.push(id.to_string());
+    }
+
+    fn skip(&mut self, id: &str, reason: impl Into<String>) {
+        self.skipped.push((id.to_string(), reason.into()));
+    }
+
+    fn note(&mut self, text: impl Into<String>) {
+        self.notes.push(text.into());
+    }
+
+    /// Nothing to report.
+    pub fn is_empty(&self) -> bool {
+        self.adopted.is_empty() && self.skipped.is_empty() && self.notes.is_empty()
+    }
+
+    /// Human-readable block appended to the CLI metadata summary.
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        if !self.adopted.is_empty() {
+            out.push_str(&format!("--- 导入帧 ---\n{}\n", self.adopted.join(" ")));
+        }
+        for (id, reason) in &self.skipped {
+            out.push_str(&format!("跳过 {id}: {reason}\n"));
+        }
+        for note in &self.notes {
+            out.push_str(&format!("提示 {note}\n"));
+        }
+        out
+    }
 }
 
 fn unique_frame_ids(frames: &[Frame]) -> Vec<String> {
@@ -1000,20 +1092,52 @@ fn unique_frame_ids(frames: &[Frame]) -> Vec<String> {
     ids
 }
 
+/// LAME's family rule: any text (`T???`) or URL (`W???`) frame has a known
+/// shape, so it round-trips without being in a field table.  `APIC`/`TXXX`
+/// are handled by their own branches.
+fn admits_frame_family(id: &str) -> bool {
+    id.starts_with('T') || id.starts_with('W')
+}
+
 /// Apply metadata operations to an OMA container, bit-exact with the reference.
 pub fn apply_ops(raw: &[u8], opts: &ApplyOptions) -> MetaResult<Vec<u8>> {
+    apply_ops_report(raw, opts).map(|(bytes, _)| bytes)
+}
+
+/// [`apply_ops`] plus a [`MergeReport`] describing every source frame that was
+/// adopted or left behind.
+pub fn apply_ops_report(raw: &[u8], opts: &ApplyOptions) -> MetaResult<(Vec<u8>, MergeReport)> {
     let mut oma = Oma::parse(raw)?;
+    let mut report = MergeReport::default();
     if opts.clear {
         oma.tag = Tag::new();
     }
     if let Some(source) = opts.source {
-        let incoming = load_source_tag_bytes(source)?;
+        let incoming = match source {
+            ImportSource::ReferenceBytes(bytes) => load_source_tag_bytes(bytes)?,
+            ImportSource::Mapped(tag) => (*tag).clone(),
+        };
+        if incoming.magic != EA3_MAGIC {
+            report.note(format!(
+                "源标签前缀 {} 改写为 .oma 容器要求的 ea3",
+                latin1_decode(&incoming.magic)
+            ));
+        }
         // Merge standard fields and APICs, keeping destination private frames.
         for fid in unique_frame_ids(&incoming.frames) {
             if fid == "APIC" {
                 for frame in &incoming.frames {
                     if frame.id == fid {
-                        oma.tag.set_picture(&Picture::from_frame(frame)?)?;
+                        match Picture::from_frame(frame) {
+                            Ok(picture) => {
+                                oma.tag.set_picture(&picture)?;
+                                report.adopt("APIC");
+                            }
+                            Err(error) if opts.policy == ImportPolicy::Lenient => {
+                                report.skip(&fid, error);
+                            }
+                            Err(error) => return Err(error),
+                        }
                     }
                 }
             } else if is_text_field_value(&fid) {
@@ -1024,20 +1148,48 @@ pub fn apply_ops(raw: &[u8], opts: &ApplyOptions) -> MetaResult<Vec<u8>> {
                     .cloned()
                     .collect();
                 if values.iter().any(|frame| frame.flags != [0, 0]) {
-                    return Err("flagged source frame".to_string());
+                    if opts.policy == ImportPolicy::Reference {
+                        return Err("flagged source frame".to_string());
+                    }
+                    report.skip(&fid, "带标志位的帧不透传");
+                    continue;
                 }
                 let mut iter = values.into_iter();
-                let first = iter
-                    .next()
-                    .ok_or_else(|| "flagged source frame".to_string())?;
+                let first = match iter.next() {
+                    Some(frame) => frame,
+                    None => {
+                        if opts.policy == ImportPolicy::Reference {
+                            return Err("flagged source frame".to_string());
+                        }
+                        continue;
+                    }
+                };
                 oma.tag.replace(&fid, Some(first))?;
                 oma.tag.frames.extend(iter);
+                report.adopt(&fid);
             } else if fid == "TXXX" {
                 for frame in &incoming.frames {
                     if frame.id == fid && frame.flags[1] == 0 {
                         oma.tag.frames.push(frame.clone());
+                        report.adopt("TXXX");
                     }
                 }
+            } else if opts.policy == ImportPolicy::Lenient && admits_frame_family(&fid) {
+                for frame in &incoming.frames {
+                    if frame.id != fid {
+                        continue;
+                    }
+                    if frame.flags == [0, 0] {
+                        oma.tag.frames.push(frame.clone());
+                        report.adopt(&fid);
+                    } else {
+                        report.skip(&fid, "带标志位的帧不透传");
+                    }
+                }
+            } else if opts.policy == ImportPolicy::Lenient {
+                report.skip(&fid, "不属于文本/URL/封面族, 目标容器不承载");
+            } else {
+                report.skip(&fid, "参考映射表之外 (--tag-policy lenient 可原样保留)");
             }
         }
     }
@@ -1054,7 +1206,7 @@ pub fn apply_ops(raw: &[u8], opts: &ApplyOptions) -> MetaResult<Vec<u8>> {
     if Oma::parse(&out)?.audio != oma.audio {
         return Err("audio payload changed".to_string());
     }
-    Ok(out)
+    Ok((out, report))
 }
 
 /// Reference `atomic_write`: never truncate an existing destination.

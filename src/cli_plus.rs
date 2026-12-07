@@ -5,7 +5,10 @@
 
 use std::path::{Path, PathBuf};
 
-use atrac3::metadata::{self, ApplyOptions, Oma, Padding, Picture};
+use atrac3::metadata::{
+    self, ApplyOptions, ImportPolicy, ImportSource, Oma, Padding, Picture, Tag,
+};
+use atrac3::tag_source::{self, SourceKind, SourceReport};
 
 /// 参考实现 `atrac_tool.py` 允许的十档 ATRAC3plus 码率 (kbps)。
 pub const RATES: [u32; 10] = [32, 48, 64, 96, 128, 160, 192, 256, 320, 352];
@@ -23,7 +26,7 @@ pub fn check_rate(rate: u32) -> Result<u32, String> {
 }
 
 /// 命令行收集到的一组元数据操作。默认全空 —— 即完全不写标签与封面。
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct MetaRequest {
     pub tags: Vec<(String, Option<String>)>,
     pub metadata_from: Option<PathBuf>,
@@ -31,6 +34,49 @@ pub struct MetaRequest {
     pub remove_cover: bool,
     pub clear: bool,
     pub disabled: bool,
+    /// `--keep-tags`: 编码时把输入 WAV 自带的标签带进输出, 解码时把 OMA 标签
+    /// 写进 WAV 的 `id3 ` 旁挂块。默认关闭, 因为参考实现的输出就是无标签的。
+    pub keep_tags: bool,
+    /// `--tag-policy`: 映射表之外的帧如何处理。
+    pub policy: TagPolicyArg,
+    /// `--strict-tags`: 编码已完成但标签写入失败时让命令返回失败。
+    pub strict_tags: bool,
+}
+
+/// `--tag-policy` 的三种取值。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TagPolicyArg {
+    /// FLAC / OMA / 纯 ID3 源沿用参考策略以保证字节级复现, 其余容器用宽松策略。
+    #[default]
+    Auto,
+    /// 只导入参考映射表里的字段。
+    Reference,
+    /// LAME / rune 共识: 整个文本与 URL 帧族原样保留, 其余逐条报告。
+    Lenient,
+}
+
+impl TagPolicyArg {
+    /// 解析 `--tag-policy` 的取值。
+    pub fn parse(raw: &str) -> Result<TagPolicyArg, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(TagPolicyArg::Auto),
+            "reference" => Ok(TagPolicyArg::Reference),
+            "lenient" => Ok(TagPolicyArg::Lenient),
+            other => Err(format!(
+                "--tag-policy 只能是 auto / reference / lenient, 收到 '{other}'"
+            )),
+        }
+    }
+
+    /// 参考见过的三种容器保持字节级复现, 新容器没有参考行为可对齐。
+    fn resolve(self, kind: Option<SourceKind>) -> ImportPolicy {
+        match self {
+            TagPolicyArg::Reference => ImportPolicy::Reference,
+            TagPolicyArg::Lenient => ImportPolicy::Lenient,
+            TagPolicyArg::Auto if kind == Some(SourceKind::Riff) => ImportPolicy::Lenient,
+            TagPolicyArg::Auto => ImportPolicy::Reference,
+        }
+    }
 }
 
 impl MetaRequest {
@@ -41,7 +87,8 @@ impl MetaRequest {
                 || self.metadata_from.is_some()
                 || self.cover.is_some()
                 || self.remove_cover
-                || self.clear)
+                || self.clear
+                || self.keep_tags)
     }
 
     /// `--tag NAME=VALUE`
@@ -136,10 +183,44 @@ pub fn inspect(raw: &[u8]) -> Result<String, String> {
     Ok(out)
 }
 
-/// 从源文件读取标签字节 (FLAC / OMA / EA3 / 纯 ID3v2.3)。
-pub fn load_source(path: &Path) -> Result<Vec<u8>, String> {
-    let raw = std::fs::read(path).map_err(|error| format!("读取 {path:?} 失败: {error}"))?;
-    metadata::load_source_tag_bytes(&raw).map(|_| raw)
+/// 从源文件读取标签: 参考认识的容器走参考导入器, RIFF/WAVE 由发现层取旁挂块。
+pub fn load_source(path: &Path) -> Result<(Tag, SourceReport), String> {
+    tag_source::load_file(path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// 编码前的一句提示: 输入 WAV 自带标签, 但这一次不会写进输出。
+pub fn keep_tags_hint(input: &Path, request: &MetaRequest) -> Option<String> {
+    if request.keep_tags || request.metadata_from.is_some() || request.clear {
+        return None;
+    }
+    if !has_tags(input) {
+        return None;
+    }
+    let report = tag_source::probe(input).ok()?;
+    Some(format!(
+        "提示 输入自带标签 ({}) — 默认不写入输出; 需要带上请加 --keep-tags,\n\
+         提示 或用 --metadata-from {} 显式导入。",
+        report.containers.join(", "),
+        input.display()
+    ))
+}
+
+/// 源文件里是否真的找得到标签块。
+pub fn has_tags(path: &Path) -> bool {
+    tag_source::probe(path).is_ok_and(|report| !report.containers.is_empty())
+}
+
+/// 把 `--keep-tags` 落实成一次真正的导入; 源文件里没有标签时把开关关掉,
+/// 免得为一个空标签重写一遍输出文件。
+pub fn resolve_keep_tags(request: &mut MetaRequest, input: &Path) {
+    if !request.keep_tags || request.metadata_from.is_some() {
+        return;
+    }
+    if has_tags(input) {
+        request.metadata_from = Some(input.to_path_buf());
+    } else {
+        request.keep_tags = false;
+    }
 }
 
 /// 对已存在的 OMA 文件就地执行元数据操作, 原子替换。
@@ -160,7 +241,7 @@ pub fn apply_between(
 ) -> Result<String, String> {
     let raw =
         std::fs::read(input).map_err(|error| format!("读取 {} 失败: {error}", input.display()))?;
-    let source = match &request.metadata_from {
+    let import = match &request.metadata_from {
         Some(path) => Some(load_source(path)?),
         None => None,
     };
@@ -170,16 +251,27 @@ pub fn apply_between(
         }
         None => None,
     };
+    let policy = match &import {
+        Some((_, report)) => request.policy.resolve(report.kind),
+        None => ImportPolicy::Reference,
+    };
     let options = ApplyOptions {
-        source: source.as_deref(),
+        source: import.as_ref().map(|(tag, _)| ImportSource::Mapped(tag)),
         tags: request.tags.clone(),
         cover,
         remove_cover: request.remove_cover,
         clear: request.clear,
         padding: Padding::Native,
+        policy,
     };
-    let updated = metadata::apply_ops(&raw, &options)?;
+    let (updated, merge) = metadata::apply_ops_report(&raw, &options)?;
     metadata::atomic_write(output, &updated, overwrite)
         .map_err(|error| format!("写入 {} 失败: {error}", output.display()))?;
-    Ok(inspect(&updated)?)
+    let mut report = String::new();
+    if let Some((_, source)) = &import {
+        report.push_str(&source.render());
+    }
+    report.push_str(&merge.render());
+    report.push_str(&inspect(&updated)?);
+    Ok(report)
 }

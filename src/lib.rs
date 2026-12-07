@@ -27,6 +27,7 @@ pub mod stage09;
 pub mod syntax;
 pub mod tables;
 pub mod tables2;
+pub mod tag_source;
 pub mod wav;
 pub mod worker;
 pub mod writer;

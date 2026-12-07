@@ -21,7 +21,7 @@ use crate::atrac3plus::stream::{
 use crate::bytes::le_u32;
 use crate::decoder::atrac1::Atrac1;
 use crate::decoder::atrac3::Atrac3;
-use crate::metadata::Oma;
+use crate::metadata::{Oma, Padding};
 use crate::progress::{format_hms, Progress, ProgressMode};
 use crate::sha256::Sha256;
 
@@ -176,6 +176,8 @@ pub struct Request {
     pub sp_in_channels: u16,
     pub sp_out_channels: u16,
     pub sp_tail_zero: bool,
+    /// `--keep-tags`: 把源容器的标签写进输出 WAV 的 `id3 ` 旁挂块。
+    pub keep_tags: bool,
 }
 
 impl Default for Request {
@@ -187,6 +189,7 @@ impl Default for Request {
             sp_in_channels: 2,
             sp_out_channels: 2,
             sp_tail_zero: false,
+            keep_tags: false,
         }
     }
 }
@@ -667,6 +670,95 @@ pub fn wav_header(data_bytes: usize, channels: u16) -> Vec<u8> {
     out.extend_from_slice(&byte_rate.to_le_bytes());
     out.extend_from_slice(&block_align.to_le_bytes());
     out.extend_from_slice(&(BYTES_PER_SAMPLE * 8).to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(data_bytes as u32).to_le_bytes());
+    out
+}
+
+/// `--keep-tags`: 从源容器取出标签, 生成带 `id3 ` 旁挂块的 WAV 头。
+///
+/// `ea3` 前缀属于 OMA 容器, WAV 的 `id3 ` 块要求 `ID3`, 因此这里清掉
+/// “未改动即原样返回”的缓存, 强制按 `ID3` 前缀重新序列化。返回头字节与一句
+/// 说明 —— 源容器不承载标签时说明原因, 而不是让调用方猜为什么没有标签。
+pub fn wav_header_with_tags(raw: &[u8], plan: &Plan) -> (Vec<u8>, Option<String>) {
+    let plain = wav_header(plan.pcm_bytes(), plan.channels);
+    let tag = match plan.container {
+        Container::Oma => match Oma::parse(raw) {
+            Ok(oma) => Some(oma.tag),
+            Err(error) => {
+                return (
+                    plain,
+                    Some(format!("提示 标签读取失败, 本次未写入: {error}")),
+                )
+            }
+        },
+        Container::Riff => match crate::tag_source::load_bytes(raw) {
+            Ok((tag, _)) => Some(tag),
+            Err(error) => {
+                return (
+                    plain,
+                    Some(format!("提示 标签读取失败, 本次未写入: {error}")),
+                )
+            }
+        },
+        Container::Aea | Container::Raw => {
+            return (
+                plain,
+                Some(format!(
+                    "提示 {} 不承载标签, 本次未写入 id3 块",
+                    plan.container.name()
+                )),
+            )
+        }
+    };
+    let Some(mut tag) = tag else {
+        return (plain, None);
+    };
+    tag.original = None;
+    tag.original_frames.clear();
+    let body = match tag.serialize_with_magic(Padding::None, b"ID3") {
+        Ok(body) => body,
+        Err(error) => {
+            return (
+                plain,
+                Some(format!("提示 标签序列化失败, 本次未写入: {error}")),
+            )
+        }
+    };
+    if body.is_empty() {
+        return (
+            plain,
+            Some("提示 源容器没有标签, 输出保持无标签 WAV".to_string()),
+        );
+    }
+    (tagged_header(plan.pcm_bytes(), plan.channels, &body), None)
+}
+
+/// 在标准 44 字节头之后、`data` 之前插入一个 `id3 ` 块。
+///
+/// 布局为 `RIFF/fmt /id3 /data`: 标签放在 `data` 之前, 这样任何只认前 44 字节的
+/// 播放器仍然能定位 PCM, 只是 RIFF 长度比标准头多出一个 `id3 ` 块。
+fn tagged_header(data_bytes: usize, channels: u16, tag: &[u8]) -> Vec<u8> {
+    let pad = tag.len() % 2;
+    let block_align = channels * BYTES_PER_SAMPLE;
+    let byte_rate = SAMPLE_RATE * u32::from(block_align);
+    let riff_len = 36 + 8 + tag.len() + pad + data_bytes;
+    let mut out: Vec<u8> = Vec::with_capacity(riff_len + 8);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(riff_len as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&channels.to_le_bytes());
+    out.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&block_align.to_le_bytes());
+    out.extend_from_slice(&(BYTES_PER_SAMPLE * 8).to_le_bytes());
+    out.extend_from_slice(b"id3 ");
+    out.extend_from_slice(&(tag.len() as u32).to_le_bytes());
+    out.extend_from_slice(tag);
+    out.resize(out.len() + pad, 0);
     out.extend_from_slice(b"data");
     out.extend_from_slice(&(data_bytes as u32).to_le_bytes());
     out

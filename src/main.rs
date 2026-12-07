@@ -141,6 +141,15 @@ const HELP: &str = "\natrac3  ——  纯 Rust 实现的 ATRAC3 (LP2 / LP4) 编�
     --remove-cover      删除全部封面图片
     --metadata-from <F> 从 FLAC / OMA / ID3v2.3 文件导入标签
     --clear-metadata    先清空原有标签再应用以上操作
+    --keep-tags         编码: 把输入 WAV 的 id3 / LIST/INFO 标签带进 .oma
+                        解码: 把 .oma 标签写进输出 WAV 的 id3 旁挂块
+                        (两者默认都关闭 —— 参考实现的输出就是无标签的)
+    --tag-policy <P>    auto (默认) / reference / lenient
+                        reference = 只导入参考映射表里的字段 (字节级复现)
+                        lenient   = 文本与 URL 帧族原样保留, 其余逐条报告
+                        auto      = FLAC / OMA / ID3 源用 reference, 其余用 lenient
+    --strict-tags       编码已完成但标签写入失败时返回非零退出码
+                        (默认只警告, 因为音频本身已经完整落盘)
 
 输入要求: 立体声 / 44100 Hz / PCM 16 bit WAV。
 编码过程以 4096 字节源块流式处理, 内存占用恒定, 输出原子替换。
@@ -291,13 +300,37 @@ fn dispatch(options: &Options) -> Result<u8, String> {
                 Profile::Lp4 => run_lp4(options)?,
                 Profile::Plus(rate) => run_plus(options, rate)?,
             }
-            if options.meta.pending() {
+            let mut request = options.meta.clone();
+            cli_plus::resolve_keep_tags(&mut request, &options.input);
+            if !options.quiet {
+                if let Some(hint) = cli_plus::keep_tags_hint(&options.input, &options.meta) {
+                    eprintln!("{hint}");
+                }
+            }
+            if request.pending() {
                 if !options.quiet {
                     println!("正在写入元数据 …");
                 }
-                let report = cli_plus::apply_to_file(&options.output, &options.meta, true)?;
-                if !options.quiet {
-                    print!("{report}");
+                // 音频已经完整落盘, 标签只是附加工件: 默认警告后仍算成功,
+                // 只有 --strict-tags 或真正的写盘失败才让命令返回非零。
+                match cli_plus::apply_to_file(&options.output, &request, true) {
+                    Ok(report) => {
+                        if !options.quiet {
+                            print!("{report}");
+                        }
+                    }
+                    Err(error) if request.strict_tags || error.starts_with("写入 ") => {
+                        return Err(error);
+                    }
+                    Err(error) => {
+                        eprintln!("atrac3: 警告 — 音频已写完, 但标签没有写进去: {error}");
+                        eprintln!(
+                            "atrac3: 提示 — 可单独补写: atrac3 --edit {} --metadata-from {}; \
+                             加 --strict-tags 可让这种情况返回非零退出码。",
+                            options.output.display(),
+                            options.input.display()
+                        );
+                    }
                 }
             }
             Ok(0)
@@ -314,11 +347,22 @@ fn run_decode(options: &Options) -> Result<(), String> {
     let plan = decode::plan(&raw, &options.decode)?;
     // stdout carries the audio: the percentage protocol has to move to stderr.
     let mode = decode::sink_mode(progress_mode(options), options.to_stdout);
+    let mut tag_note = None;
     let header = if options.raw_pcm {
+        if options.decode.keep_tags {
+            tag_note = Some("提示 --raw-pcm 不写 WAV 头, 标签未写入".to_string());
+        }
         Vec::new()
+    } else if options.decode.keep_tags {
+        let (header, note) = decode::wav_header_with_tags(&raw, &plan);
+        tag_note = note;
+        header
     } else {
         decode::wav_header(plan.pcm_bytes(), plan.channels)
     };
+    if let Some(note) = tag_note {
+        note_line(&note, options.to_stdout, options.quiet);
+    }
     if options.to_stdout {
         // Header first, then flush as we go: a player can start immediately.
         let stdout = std::io::stdout();
@@ -361,6 +405,15 @@ fn console(audio_piped: bool) -> Box<dyn std::io::Write> {
     } else {
         Box::new(std::io::stdout())
     }
+}
+
+/// 打印一行关于输出容器的说明; 音频进管道时同样改道 stderr。
+fn note_line(text: &str, audio_piped: bool, quiet: bool) {
+    if quiet {
+        return;
+    }
+    let mut sink = console(audio_piped);
+    let _ = writeln!(sink, "{text}");
 }
 
 /// 打印解码摘要。音频进管道时 stdout 已被 PCM 占用, 摘要与 SHA 一律走 stderr,
@@ -779,6 +832,9 @@ fn parse_args(argv: &[String]) -> Result<Option<Options>, String> {
     let mut content_id: Option<Vec<u8>> = None;
     let mut minimal_header = false;
     let mut decode_format = decode::FormatHint::Auto;
+    let mut keep_tags = false;
+    let mut tag_policy = cli_plus::TagPolicyArg::Auto;
+    let mut strict_tags = false;
     let mut sp_hint = false;
     let mut sp_tail_zero = false;
     let mut sp_in_channels: u16 = 2;
@@ -880,6 +936,19 @@ fn parse_args(argv: &[String]) -> Result<Option<Options>, String> {
                 meta.metadata_from = Some(PathBuf::from(raw));
                 meta_used += 1;
             }
+            "--keep-tags" => {
+                keep_tags = true;
+                meta_used += 1;
+            }
+            "--tag-policy" => {
+                let raw = next_value(argv, &mut index, argument)?;
+                tag_policy = cli_plus::TagPolicyArg::parse(&raw)?;
+                meta_used += 1;
+            }
+            "--strict-tags" => {
+                strict_tags = true;
+                meta_used += 1;
+            }
             "--remove-cover" => {
                 meta.remove_cover = true;
                 meta_used += 1;
@@ -950,6 +1019,12 @@ fn parse_args(argv: &[String]) -> Result<Option<Options>, String> {
     if raw_pcm && mode != Mode::Decode {
         return Err("--raw-pcm 只能与 --decode 同时使用".to_string());
     }
+    if keep_tags && !matches!(mode, Mode::Encode | Mode::Decode) {
+        return Err("--keep-tags 只用于编码或解码".to_string());
+    }
+    if strict_tags && mode != Mode::Encode {
+        return Err("--strict-tags 只用于编码".to_string());
+    }
     if index_used && mode != Mode::ExtractCover {
         return Err("--index 只能与 --extract-cover 同时使用".to_string());
     }
@@ -1001,6 +1076,10 @@ fn parse_args(argv: &[String]) -> Result<Option<Options>, String> {
         sp_tail_zero,
         ..decode::Request::default()
     };
+    meta.keep_tags = keep_tags;
+    meta.policy = tag_policy;
+    meta.strict_tags = strict_tags;
+    decode_request.keep_tags = keep_tags;
     if mode == Mode::Decode {
         decode_request.codec_hint = if sp_hint {
             Some(decode::Codec::Sp)
