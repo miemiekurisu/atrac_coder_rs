@@ -622,8 +622,14 @@ fn info_mapping(key: &str) -> (&'static str, Option<&'static str>) {
     }
 }
 
+/// RIFF INFO 文本的规范编码是单字节, 但写标签的程序大多直接写 UTF-8。
+/// 能按 UTF-8 完整解码就按 UTF-8 读, 否则退回单字节 (Latin-1)。
+/// 纯 ASCII 时两种读法相同, 所以不存在歧义。
 fn clean_info_text(bytes: &[u8]) -> String {
-    let text = latin1_decode(bytes);
+    let text = match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_string(),
+        Err(_) => latin1_decode(bytes),
+    };
     let text = text.trim_end_matches('\0');
     text.trim().to_string()
 }
@@ -641,7 +647,7 @@ fn info_frame(key: &str, value: &str) -> MetaResult<(String, Frame)> {
     Ok((frame_id.to_string(), text_frame(frame_id, value)?))
 }
 
-/// 解析 `LIST` 里 `INFO` 类型的子块。文本按 Latin-1 读入, 统一写成 UTF16BE。
+/// 解析 `LIST` 里 `INFO` 类型的子块。文本编码见 [`clean_info_text`], 统一写成 UTF16BE。
 fn import_info(body: &[u8], report: &mut SourceReport) -> Vec<(String, Frame)> {
     let mut out: Vec<(String, Frame)> = Vec::new();
     let mut pos = 0usize;

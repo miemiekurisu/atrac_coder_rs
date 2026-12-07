@@ -348,8 +348,11 @@ only`。病灶不在帧模型，也不在转换:
   目标容器无意义，清零并汇总成一条 note。掩码写错的方向性很危险: 多清会误丢可还原的帧，
   少清会把不可还原的帧当正常帧搬走。
 - **整块 unsynchronisation**: 头部标志置位时先做 `FF 00` -> `FF`（`desynchronise`，:371）。
-- **`LIST/INFO`**: 文本按 **Latin-1** 入（RIFF INFO 是 8-bit），统一写成 enc=2 UTF16BE。
-  标准键映射见 `info_mapping`（:598）；`IENG`/`ISFT`/`IKEY` 落带描述的 `TXXX`，
+- **`LIST/INFO`**: 文本先按 **UTF-8** 试解, 失败才退回 **Latin-1**。
+  RIFF INFO 规范上是 8-bit, 但现实里写标签的程序普遍直接写 UTF-8;
+  纯 ASCII 时两种读法相同, 歧义只发生在真有非 ASCII 字节时。
+  统一写成 enc=2 UTF16BE。
+  标准键映射见 `info_mapping`（:604）；`IENG`/`ISFT`/`IKEY` 落带描述的 `TXXX`，
   表外的键落 `TXXX:<小写键名>`，**不静默丢**；空字段丢，但进 `skipped`。
 
 ### 13.6 三种策略
@@ -390,5 +393,5 @@ only`。病灶不在帧模型，也不在转换:
   ATRAC1/SP 依旧只能靠外层 RIFF 承载，`Container::Aea`/`Raw` 只出一句提示不失败
   （src/decode.rs:695）。
 
-回归测试见 tests/tag_source.rs（13 个用例，覆盖 v2.2/v2.3/v2.4、`LIST/INFO`、
+回归测试见 tests/tag_source.rs（14 个用例，覆盖 v2.2/v2.3/v2.4、`LIST/INFO`、
 描述键共存、说谎的 RIFF 长度、参考容器零行为变化、解码回程可被严格解析器读取）。

@@ -32,7 +32,7 @@
 | `src/decoder/` | 25 个文件 | SP（ATRAC1 族）与 ATRAC3（LP2 / LP4）解码器 |
 | `src/decode.rs` | 841 行 | 解码用例规划：容器探测、码率推断、PCM 长度、分批进度、WAV 封装、SHA-256 |
 | `src/metadata.rs` / `src/cli_plus.rs` | 43 KB / 10 KB | OMA 元数据引擎与 3plus 档位/元数据命令行支撑 |
-| `src/tag_source.rs` | 676 行 | 标签源发现层: RIFF 块表遍历、ID3v2.2 / 2.3 / 2.4 与 `LIST/INFO` 归一化、`SourceReport` 全量交代 |
+| `src/tag_source.rs` | 687 行 | 标签源发现层: RIFF 块表遍历、ID3v2.2 / 2.3 / 2.4 与 `LIST/INFO` 归一化、`SourceReport` 全量交代 |
 | `src/progress.rs` | 10 KB | 进度条与百分比两种渲染器、ETA、速率 |
 | `src/x87asm.rs` / `src/stage09.rs` | — | 冻结实现里 x87 双精度语义的等价复现与调用约定约束 |
 

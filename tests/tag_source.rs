@@ -288,6 +288,26 @@ fn list_info_fields_map_onto_standard_frames() {
 }
 
 #[test]
+fn info_text_prefers_utf8_and_keeps_the_latin1_fallback() {
+    // 写标签的程序普遍把 UTF-8 直接塞进 LIST/INFO,
+    // 单字节读法会把它们读成乱码。
+    let title = "周華健";
+    // 单个 0xE9 不是合法 UTF-8, 仍然按规范里的单字节读。
+    let latin1 = [0x43u8, 0x61, 0x66, 0xE9];
+    let raw = wave(
+        &[info_list(&[("INAM", title.as_bytes()), ("ICMT", &latin1)])],
+        &[],
+        &quiet_pcm(),
+        None,
+    );
+    let (tag, report) = tag_source::load_bytes(&raw).expect("mixed encoding INFO loads");
+
+    assert_eq!(text_of(&tag, "TIT2").as_deref(), Some(title));
+    assert!(report.mapped.contains(&"INAM -> TIT2".to_string()));
+    assert_eq!(text_of(&tag, "COMM").as_deref(), Some("Café"));
+}
+
+#[test]
 fn id3_chunk_after_data_is_discovered() {
     let id3 = id3v23(&[
         frame("TIT2", &text_body("Late Title"), [0, 0]),
