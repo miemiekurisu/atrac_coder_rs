@@ -110,6 +110,22 @@ fn syncsafe(value: usize) -> [u8; 4] {
     ]
 }
 
+/// ID3 unsynchronisation: pad `FF 00` and `FF E0..FF` with one zero byte.
+fn unsynchronise(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    for (index, byte) in bytes.iter().enumerate() {
+        out.push(*byte);
+        if *byte == 0xFF
+            && bytes
+                .get(index + 1)
+                .is_some_and(|next| *next == 0 || *next >= 0xE0)
+        {
+            out.push(0);
+        }
+    }
+    out
+}
+
 /// ID3v2.3/2.4 frame: 4-byte id, 4-byte size, 2 flag bytes.
 fn frame(id: &str, body: &[u8], flags: [u8; 2]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -332,9 +348,11 @@ fn id3_chunk_after_data_is_discovered() {
 
 #[test]
 fn id3v24_syncsafe_sizes_and_extended_header_are_parsed() {
+    let mut grouped = vec![0x7Fu8];
+    grouped.extend_from_slice(&text_body("Artist"));
     let frames = vec![
         frame("TIT2", &text_body("v24"), [0, 0]),
-        frame("TPE1", &text_body("Artist"), [0, 0x08]), // grouping identity
+        frame("TPE1", &grouped, [0, 0x40]), // grouping identity
     ];
     let mut body = Vec::new();
     for part in &frames {
@@ -359,12 +377,130 @@ fn id3v24_syncsafe_sizes_and_extended_header_are_parsed() {
     assert_eq!(report.containers, vec!["id3  (ID3v2.4.0)".to_string()]);
     assert_eq!(text_of(&tag, "TIT2").as_deref(), Some("v24"));
     assert_eq!(text_of(&tag, "TPE1").as_deref(), Some("Artist"));
-    // Grouping flags have no meaning in the flag-less target container.
+    // Grouping identity bytes have no meaning in the flag-less target container.
     assert!(tag.frames.iter().all(|frame| frame.flags == [0, 0]));
+    assert!(report.notes.iter().any(|note| note.contains("分组标识")));
+}
+
+#[test]
+fn id3v24_dli_and_frame_unsync_are_normalised() {
+    let mut dli_body = syncsafe(text_body("With DLI").len()).to_vec();
+    dli_body.extend_from_slice(&text_body("With DLI"));
+    let mut unsynced_body = text_body("\u{00ff}");
+    // What an ID3v2.4 writer produces for a frame containing `FF 00`.
+    unsynced_body.insert(3, 0x00);
+    let body = [
+        frame("TIT2", &text_body("Plain"), [0, 0]),
+        frame("TPE1", &dli_body, [0, 0x01]), // data length indicator
+        frame("TPE2", &unsynced_body, [0, 0x02]), // frame unsynchronisation
+        frame("TPE3", &text_body("Compressed"), [0, 0x08]),
+        frame("TPE4", &text_body("Encrypted"), [0, 0x04]),
+    ]
+    .concat();
+    let mut block = Vec::new();
+    block.extend_from_slice(b"ID3");
+    block.push(4);
+    block.push(0);
+    block.push(0);
+    block.extend_from_slice(&syncsafe(body.len()));
+    block.extend_from_slice(&body);
+
+    let raw = wave(&[chunk(b"id3 ", &block)], &[], &quiet_pcm(), None);
+    let (tag, report) = tag_source::load_bytes(&raw).expect("v2.4 flags parse");
+
+    assert_eq!(text_of(&tag, "TIT2").as_deref(), Some("Plain"));
+    assert_eq!(text_of(&tag, "TPE1").as_deref(), Some("With DLI"));
+    assert_eq!(text_of(&tag, "TPE2").as_deref(), Some("\u{00ff}"));
+    assert_eq!(
+        report.skipped,
+        vec![
+            (
+                "TPE3".to_string(),
+                "帧带压缩/加密标志, 无法还原".to_string()
+            ),
+            (
+                "TPE4".to_string(),
+                "帧带压缩/加密标志, 无法还原".to_string()
+            ),
+        ]
+    );
+    assert!(report.notes.iter().any(|note| note.contains("DLI")));
     assert!(report
         .notes
         .iter()
-        .any(|note| note.contains("标志位已清零")));
+        .any(|note| note.contains("帧级 unsynchronisation")));
+}
+
+#[test]
+fn id3v24_header_unsync_is_restored_frame_by_frame() {
+    let original = vec![0xFFu8, 0x00, 0xFF, 0x01];
+    let encoded = unsynchronise(&original);
+    assert_eq!(encoded, vec![0xFF, 0x00, 0x00, 0xFF, 0x01]);
+
+    // 第二个帧跟在变长帧后面: 整块还原会让它错位, 逐帧还原不会。
+    let mut body = frame("PRIV", &encoded, [0, 0x02]);
+    body.extend_from_slice(&frame("TIT2", &text_body("Second Frame"), [0, 0]));
+    let mut block = Vec::new();
+    block.extend_from_slice(b"ID3");
+    block.push(4);
+    block.push(0);
+    block.push(0x80);
+    block.extend_from_slice(&syncsafe(body.len()));
+    block.extend_from_slice(&body);
+
+    let raw = wave(&[chunk(b"id3 ", &block)], &[], &quiet_pcm(), None);
+    let (tag, report) = tag_source::load_bytes(&raw).expect("v2.4 header unsync parses");
+
+    let found = tag
+        .frames
+        .iter()
+        .find(|frame| frame.id == "PRIV")
+        .expect("PRIV survives");
+    assert_eq!(found.data, original);
+    assert_eq!(text_of(&tag, "TIT2").as_deref(), Some("Second Frame"));
+    assert!(report.notes.iter().any(|note| note.contains("ID3v2.4")));
+    assert!(report
+        .notes
+        .iter()
+        .any(|note| note.contains("帧级 unsynchronisation")));
+    assert!(!report
+        .notes
+        .iter()
+        .any(|note| note.contains("整块 unsynchronisation")));
+}
+
+#[test]
+fn id3v23_grouping_identity_byte_is_stripped() {
+    let mut grouped = vec![0x7Fu8];
+    grouped.extend_from_slice(&text_body("Grouped"));
+    let block = id3v23(&[
+        frame("TIT2", &text_body("Plain"), [0, 0]),
+        frame("TPE1", &grouped, [0, 0x20]),
+    ]);
+    let raw = wave(&[chunk(b"id3 ", &block)], &[], &quiet_pcm(), None);
+    let (tag, report) = tag_source::load_bytes(&raw).expect("v2.3 grouping parses");
+
+    assert_eq!(text_of(&tag, "TPE1").as_deref(), Some("Grouped"));
+    assert!(report.notes.iter().any(|note| note.contains("分组标识")));
+}
+
+#[test]
+fn id3v22_compressed_tag_is_refused_instead_of_parsed_as_frames() {
+    let mut block = Vec::new();
+    block.extend_from_slice(b"ID3");
+    block.push(2);
+    block.push(0);
+    block.push(0x40);
+    block.extend_from_slice(&syncsafe(4));
+    block.extend_from_slice(&[0x78, 0x9C, 0x03, 0x00]);
+
+    let raw = wave(&[chunk(b"id3 ", &block)], &[], &quiet_pcm(), None);
+    let (tag, report) = tag_source::load_bytes(&raw).expect("compressed v2.2 degrades");
+    assert!(tag.frames.is_empty());
+    assert!(report
+        .skipped
+        .iter()
+        .any(|(id, reason)| id == "id3" && reason.contains("压缩")));
 }
 
 #[test]
@@ -513,7 +649,7 @@ fn global_unsynch_is_reversed_and_compression_is_refused() {
     body.extend_from_slice(&frame("TIT2", &text_body("Unsync Title"), [0, 0]));
     // JPEG markers are full of 0xFF, so they exercise the real transformation.
     body.extend_from_slice(&frame("APIC", &apic_body("image/jpeg", TINY_JPEG), [0, 0]));
-    body.extend_from_slice(&frame("TPE1", &text_body("Compressed"), [0, 0x40]));
+    body.extend_from_slice(&frame("TPE1", &text_body("Compressed"), [0, 0x80]));
     let mut encoded = Vec::new();
     let mut index = 0usize;
     while index < body.len() {
@@ -549,7 +685,23 @@ fn global_unsynch_is_reversed_and_compression_is_refused() {
         report.skipped,
         vec![(
             "TPE1".to_string(),
-            "帧带压缩/加密/unsync 标志, 无法还原".to_string()
+            "帧带压缩/加密标志, 无法还原".to_string()
+        )]
+    );
+}
+
+#[test]
+fn id3v23_encryption_is_refused() {
+    let block = id3v23(&[frame("TIT2", &text_body("Secret"), [0, 0x40])]);
+    let raw = wave(&[chunk(b"id3 ", &block)], &[], &quiet_pcm(), None);
+    let (tag, report) = tag_source::load_bytes(&raw).expect("v2.3 encryption is reported");
+
+    assert!(text_of(&tag, "TIT2").is_none());
+    assert_eq!(
+        report.skipped,
+        vec![(
+            "TIT2".to_string(),
+            "帧带压缩/加密标志, 无法还原".to_string()
         )]
     );
 }
@@ -693,7 +845,8 @@ fn decoded_wav_header_with_tags_is_readable_by_a_strict_parser() {
         ..Default::default()
     };
     let plan = decode::plan(&raw, &request).expect("plan");
-    let plain = decode::wav_header(plan.pcm_bytes(), plan.channels);
+    let plain = decode::wav_header(plan.pcm_bytes(), plan.channels)
+        .expect("the test payload fits a RIFF header");
     assert_eq!(
         plain.len(),
         44,
@@ -701,7 +854,7 @@ fn decoded_wav_header_with_tags_is_readable_by_a_strict_parser() {
     );
     assert_eq!(&plain[36..40], b"data");
 
-    let (header, note) = decode::wav_header_with_tags(&raw, &plan);
+    let (header, note) = decode::wav_header_with_tags(&raw, &plan).expect("the tagged header fits");
     assert!(note.is_none(), "no note expected: {note:?}");
     assert!(header.len() > 44);
     assert_eq!(&header[0..4], b"RIFF");
@@ -720,6 +873,37 @@ fn decoded_wav_header_with_tags_is_readable_by_a_strict_parser() {
     assert_eq!(ids_joined(&tag), "TIT2 APIC");
     assert_eq!(text_of(&tag, "TIT2").as_deref(), Some("Decoded"));
     assert_eq!(tag.pictures().expect("picture")[0].data, TINY_JPEG);
+}
+
+#[test]
+fn oversized_tagged_wav_header_fails_before_writing() {
+    // 4_294_963_200 = 1_048_575 * 4096: the plain header still fits, but this
+    // leaves fewer than 4_059 bytes under the u32 RIFF limit - less than a
+    // 5 kB tag.  The public API must refuse instead of emitting a wrapped size.
+    let raw = wave(
+        &[chunk(
+            b"id3 ",
+            &id3v23(&[frame("TIT2", &text_body(&"x".repeat(5000)), [0, 0])]),
+        )],
+        &[],
+        &quiet_pcm(),
+        None,
+    );
+    let plan = decode::Plan {
+        codec: decode::Codec::Lp2,
+        container: decode::Container::Riff,
+        frame_bytes: 384,
+        frames: 1_048_576,
+        channels: 2,
+        rate_kbps: Some(132),
+        sp_tail_zero: false,
+        payload_start: 0,
+        payload_end: 0,
+    };
+    assert_eq!(plan.pcm_bytes(), 4_294_963_200);
+    assert!(decode::wav_header(plan.pcm_bytes(), plan.channels).is_ok());
+    let error = decode::wav_header_with_tags(&raw, &plan).unwrap_err();
+    assert!(error.contains("32 位长度上限"), "{error}");
 }
 
 // ------------------------------------------------------------ FLAC cover blocks

@@ -356,11 +356,11 @@ fn run_decode(options: &Options) -> Result<(), String> {
         }
         Vec::new()
     } else if options.decode.keep_tags {
-        let (header, note) = decode::wav_header_with_tags(&raw, &plan);
+        let (header, note) = decode::wav_header_with_tags(&raw, &plan)?;
         tag_note = note;
         header
     } else {
-        decode::wav_header(plan.pcm_bytes(), plan.channels)
+        decode::wav_header(plan.pcm_bytes(), plan.channels)?
     };
     if let Some(note) = tag_note {
         note_line(&note, options.to_stdout, options.quiet);

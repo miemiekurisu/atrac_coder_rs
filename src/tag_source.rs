@@ -386,8 +386,12 @@ fn desynchronise(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-fn be_u32(bytes: &[u8]) -> usize {
-    u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize
+fn be_u32(bytes: &[u8]) -> MetaResult<usize> {
+    let raw: [u8; 4] = bytes
+        .get(..4)
+        .and_then(|slice| slice.try_into().ok())
+        .ok_or_else(|| "ID3 帧头不足 4 字节".to_string())?;
+    Ok(u32::from_be_bytes(raw) as usize)
 }
 
 /// 把 `id3 ` 块里的 v2.2/v2.3/v2.4 帧归一化成无标志的 ID3v2.3 帧。
@@ -402,21 +406,33 @@ fn import_id3(body: &[u8], report: &mut SourceReport) -> MetaResult<Vec<Frame>> 
         report.skip("id3", format!("不支持 ID3v2.{major}"));
         return Ok(Vec::new());
     }
+    if major == 2 && flags & 0x40 != 0 {
+        // v2.2 的 bit 6 表示整个标签体被 zlib 压缩, 没有帧头可走。
+        report.skip("id3", "ID3v2.2 压缩标签不支持");
+        return Ok(Vec::new());
+    }
     let declared = sync_decode(slice_at(body, 6, 4))?;
     let raw_region = slice_at(body, 10, declared).to_vec();
-    let region = if flags & 0x80 != 0 {
+    let global_unsync = flags & 0x80 != 0;
+    // v2.2/v2.3 的未同步化作用在整块标签体上; v2.4 明确改为逐帧作用,
+    // 头部标志只表示"所有帧都各自未同步化", 先把整块拆一次会让帧边界错位。
+    let region = if global_unsync && major < 4 {
         report.note("id3 块使用了整块 unsynchronisation, 已还原");
         desynchronise(&raw_region)
     } else {
+        if global_unsync {
+            report.note("ID3v2.4 头部 unsynchronisation 标志按帧还原");
+        }
         raw_region
     };
     let mut pos = 0usize;
     if major >= 3 && flags & 0x40 != 0 {
         // 扩展头: v2.3 的长度不含长度字段本身, v2.4 用 syncsafe 且含自身。
+        let ext = slice_at(&region, 0, 4);
         pos = if major == 3 {
-            4 + be_u32(slice_at(&region, 0, 4))
+            4 + be_u32(ext)?
         } else {
-            sync_decode(slice_at(&region, 0, 4))?
+            sync_decode(ext)?
         }
         .min(region.len());
     }
@@ -424,6 +440,9 @@ fn import_id3(body: &[u8], report: &mut SourceReport) -> MetaResult<Vec<Frame>> 
     let header_len = if major == 2 { 6 } else { 10 };
     let mut frames: Vec<Frame> = Vec::new();
     let mut cleared = 0usize;
+    let mut grouped = 0usize;
+    let mut dli_stripped = 0usize;
+    let mut unsynced = 0usize;
     while pos + header_len <= region.len() {
         if region[pos] == 0 {
             break;
@@ -432,9 +451,15 @@ fn import_id3(body: &[u8], report: &mut SourceReport) -> MetaResult<Vec<Frame>> 
         let size = if major == 2 {
             be_u24(slice_at(&region, pos + 3, 3))
         } else if major == 3 {
-            be_u32(slice_at(&region, pos + 4, 4))
+            be_u32(slice_at(&region, pos + 4, 4))?
         } else {
-            sync_decode(slice_at(&region, pos + 4, 4)).unwrap_or(0)
+            match sync_decode(slice_at(&region, pos + 4, 4)) {
+                Ok(size) => size,
+                Err(error) => {
+                    report.skip(raw_id, format!("帧长度不是 syncsafe: {error}"));
+                    break;
+                }
+            }
         };
         let frame_flags = if major == 2 {
             [0, 0]
@@ -451,17 +476,59 @@ fn import_id3(body: &[u8], report: &mut SourceReport) -> MetaResult<Vec<Frame>> 
             break;
         }
         pos = stop;
-        // 只有"无法还原"的标志才丢帧: v2.3 的压缩/加密, v2.4 的帧级 unsync/压缩/加密。
-        // 其余标志位 (保留、分组、未压缩) 对无标志的目标容器没有意义, 清零即可。
-        let lossy_mask = if major == 4 { 0x70 } else { 0xC0 };
-        if frame_flags[1] & lossy_mask != 0 {
-            report.skip(raw_id, "帧带压缩/加密/unsync 标志, 无法还原");
-            continue;
+        let mut data = region[data_at..stop].to_vec();
+        // 压缩/加密无法还原, 只能丢帧并报告。分组标识与数据长度指示 (DLI)
+        // 是帧数据前面的定长字段, 可以剥离; 帧级 unsynchronisation 可逆。
+        // 其余状态/保留位对无标志的目标容器没有意义, 清零即可。
+        if major == 3 {
+            if frame_flags[1] & 0xC0 != 0 {
+                report.skip(raw_id, "帧带压缩/加密标志, 无法还原");
+                continue;
+            }
+            if frame_flags[1] & 0x20 != 0 {
+                if data.is_empty() {
+                    report.skip(raw_id, "分组标识缺失");
+                    continue;
+                }
+                data.drain(..1);
+                grouped += 1;
+            }
+            if frame_flags[1] & 0x1F != 0 {
+                cleared += 1;
+            }
+        } else if major == 4 {
+            if frame_flags[1] & 0x0C != 0 {
+                report.skip(raw_id, "帧带压缩/加密标志, 无法还原");
+                continue;
+            }
+            // 帧头声明的是未同步化之后的长度, 所以先按帧还原再剥前置字段。
+            if frame_flags[1] & 0x02 != 0 || global_unsync {
+                data = desynchronise(&data);
+                unsynced += 1;
+            }
+            if frame_flags[1] & 0x40 != 0 {
+                if data.is_empty() {
+                    report.skip(raw_id, "分组标识缺失");
+                    continue;
+                }
+                data.drain(..1);
+                grouped += 1;
+            }
+            if frame_flags[1] & 0x01 != 0 {
+                if data.len() < 4 {
+                    report.skip(raw_id, "数据长度指示 (DLI) 不完整");
+                    continue;
+                }
+                data.drain(..4);
+                dli_stripped += 1;
+            }
+            if frame_flags[1] & 0x30 != 0 {
+                cleared += 1;
+            }
         }
-        if frame_flags[0] & 0xE0 != 0 || frame_flags[1] != 0 {
+        if frame_flags[0] & 0xE0 != 0 {
             cleared += 1;
         }
-        let data = region[data_at..stop].to_vec();
         let Some((id, payload)) = normalize_frame(major, &raw_id, data, report) else {
             continue;
         };
@@ -470,9 +537,18 @@ fn import_id3(body: &[u8], report: &mut SourceReport) -> MetaResult<Vec<Frame>> 
             Err(error) => report.skip(id, error),
         }
     }
+    if grouped > 0 {
+        report.note(format!("{grouped} 帧的分组标识字节已剥离"));
+    }
+    if dli_stripped > 0 {
+        report.note(format!("{dli_stripped} 帧的数据长度指示 (DLI) 已剥离"));
+    }
+    if unsynced > 0 {
+        report.note(format!("{unsynced} 帧的帧级 unsynchronisation 已还原"));
+    }
     if cleared > 0 {
         report.note(format!(
-            "{cleared} 帧的保留/分组标志位已清零, 目标容器要求无标志帧"
+            "{cleared} 帧的状态/保留标志位已清零, 目标容器要求无标志帧"
         ));
     }
     Ok(frames)

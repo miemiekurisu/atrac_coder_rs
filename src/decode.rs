@@ -655,13 +655,35 @@ pub fn sink_mode(mode: ProgressMode, to_stdout: bool) -> ProgressMode {
     }
 }
 
+/// RIFF 的 `size` / `data` 字段都是 32 位小端整数。超过这个范围时不能写出
+/// 一个悄悄回绕的头, 必须在任何写入之前让调用方拿到明确的错误。
+fn riff_lengths(data_bytes: usize, extra: u64) -> Result<(u32, u32), String> {
+    let data = u64::try_from(data_bytes).map_err(|_| {
+        format!("PCM 数据 {data_bytes} 字节超过 WAV/RIFF 的 32 位长度上限; 请改用 --raw-pcm")
+    })?;
+    let body = data
+        .checked_add(extra)
+        .ok_or_else(|| "WAV 输出长度溢出; 请改用 --raw-pcm".to_string())?;
+    let riff = body
+        .checked_add(36)
+        .ok_or_else(|| "WAV 输出长度溢出; 请改用 --raw-pcm".to_string())?;
+    let riff = u32::try_from(riff).map_err(|_| {
+        "PCM 数据与容器开销合计超过 WAV/RIFF 的 32 位长度上限; 请改用 --raw-pcm".to_string()
+    })?;
+    let data = u32::try_from(data).map_err(|_| {
+        format!("PCM 数据 {data_bytes} 字节超过 WAV/RIFF 的 32 位长度上限; 请改用 --raw-pcm")
+    })?;
+    Ok((riff, data))
+}
+
 /// 与 Python `wave` 模块逐字节一致的 44 字节 canonical PCM WAV 头。
-pub fn wav_header(data_bytes: usize, channels: u16) -> Vec<u8> {
+pub fn wav_header(data_bytes: usize, channels: u16) -> Result<Vec<u8>, String> {
+    let (riff_len, data_len) = riff_lengths(data_bytes, 0)?;
     let block_align = channels * BYTES_PER_SAMPLE;
     let byte_rate = SAMPLE_RATE * u32::from(block_align);
     let mut out: Vec<u8> = Vec::with_capacity(44);
     out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + data_bytes as u32).to_le_bytes());
+    out.extend_from_slice(&riff_len.to_le_bytes());
     out.extend_from_slice(b"WAVEfmt ");
     out.extend_from_slice(&16u32.to_le_bytes());
     out.extend_from_slice(&1u16.to_le_bytes());
@@ -671,8 +693,8 @@ pub fn wav_header(data_bytes: usize, channels: u16) -> Vec<u8> {
     out.extend_from_slice(&block_align.to_le_bytes());
     out.extend_from_slice(&(BYTES_PER_SAMPLE * 8).to_le_bytes());
     out.extend_from_slice(b"data");
-    out.extend_from_slice(&(data_bytes as u32).to_le_bytes());
-    out
+    out.extend_from_slice(&data_len.to_le_bytes());
+    Ok(out)
 }
 
 /// `--keep-tags`: 从源容器取出标签, 生成带 `id3 ` 旁挂块的 WAV 头。
@@ -680,72 +702,76 @@ pub fn wav_header(data_bytes: usize, channels: u16) -> Vec<u8> {
 /// `ea3` 前缀属于 OMA 容器, WAV 的 `id3 ` 块要求 `ID3`, 因此这里清掉
 /// “未改动即原样返回”的缓存, 强制按 `ID3` 前缀重新序列化。返回头字节与一句
 /// 说明 —— 源容器不承载标签时说明原因, 而不是让调用方猜为什么没有标签。
-pub fn wav_header_with_tags(raw: &[u8], plan: &Plan) -> (Vec<u8>, Option<String>) {
-    let plain = wav_header(plan.pcm_bytes(), plan.channels);
+pub fn wav_header_with_tags(raw: &[u8], plan: &Plan) -> Result<(Vec<u8>, Option<String>), String> {
+    let plain = wav_header(plan.pcm_bytes(), plan.channels)?;
     let tag = match plan.container {
         Container::Oma => match Oma::parse(raw) {
             Ok(oma) => Some(oma.tag),
             Err(error) => {
-                return (
+                return Ok((
                     plain,
                     Some(format!("提示 标签读取失败, 本次未写入: {error}")),
-                )
+                ))
             }
         },
         Container::Riff => match crate::tag_source::load_bytes(raw) {
             Ok((tag, _)) => Some(tag),
             Err(error) => {
-                return (
+                return Ok((
                     plain,
                     Some(format!("提示 标签读取失败, 本次未写入: {error}")),
-                )
+                ))
             }
         },
         Container::Aea | Container::Raw => {
-            return (
+            return Ok((
                 plain,
                 Some(format!(
                     "提示 {} 不承载标签, 本次未写入 id3 块",
                     plan.container.name()
                 )),
-            )
+            ))
         }
     };
     let Some(mut tag) = tag else {
-        return (plain, None);
+        return Ok((plain, None));
     };
     tag.original = None;
     tag.original_frames.clear();
     let body = match tag.serialize_with_magic(Padding::None, b"ID3") {
         Ok(body) => body,
         Err(error) => {
-            return (
+            return Ok((
                 plain,
                 Some(format!("提示 标签序列化失败, 本次未写入: {error}")),
-            )
+            ))
         }
     };
     if body.is_empty() {
-        return (
+        return Ok((
             plain,
             Some("提示 源容器没有标签, 输出保持无标签 WAV".to_string()),
-        );
+        ));
     }
-    (tagged_header(plan.pcm_bytes(), plan.channels, &body), None)
+    Ok((tagged_header(plan.pcm_bytes(), plan.channels, &body)?, None))
 }
 
 /// 在标准 44 字节头之后、`data` 之前插入一个 `id3 ` 块。
 ///
 /// 布局为 `RIFF/fmt /id3 /data`: 标签放在 `data` 之前, 这样任何只认前 44 字节的
 /// 播放器仍然能定位 PCM, 只是 RIFF 长度比标准头多出一个 `id3 ` 块。
-fn tagged_header(data_bytes: usize, channels: u16, tag: &[u8]) -> Vec<u8> {
+fn tagged_header(data_bytes: usize, channels: u16, tag: &[u8]) -> Result<Vec<u8>, String> {
     let pad = tag.len() % 2;
+    let tag_len = u32::try_from(tag.len()).map_err(|_| {
+        "标签块超过 WAV/RIFF 的 32 位长度上限, 本次未写入; 请移除过大的封面".to_string()
+    })?;
     let block_align = channels * BYTES_PER_SAMPLE;
     let byte_rate = SAMPLE_RATE * u32::from(block_align);
-    let riff_len = 36 + 8 + tag.len() + pad + data_bytes;
-    let mut out: Vec<u8> = Vec::with_capacity(riff_len + 8);
+    let extra = 8u64 + u64::from(tag_len) + pad as u64;
+    let (riff_len, data_len) = riff_lengths(data_bytes, extra)?;
+    let mut out: Vec<u8> = Vec::with_capacity(riff_len as usize + 8);
     out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(riff_len as u32).to_le_bytes());
+    out.extend_from_slice(&riff_len.to_le_bytes());
     out.extend_from_slice(b"WAVE");
     out.extend_from_slice(b"fmt ");
     out.extend_from_slice(&16u32.to_le_bytes());
@@ -756,12 +782,12 @@ fn tagged_header(data_bytes: usize, channels: u16, tag: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&block_align.to_le_bytes());
     out.extend_from_slice(&(BYTES_PER_SAMPLE * 8).to_le_bytes());
     out.extend_from_slice(b"id3 ");
-    out.extend_from_slice(&(tag.len() as u32).to_le_bytes());
+    out.extend_from_slice(&tag_len.to_le_bytes());
     out.extend_from_slice(tag);
     out.resize(out.len() + pad, 0);
     out.extend_from_slice(b"data");
-    out.extend_from_slice(&(data_bytes as u32).to_le_bytes());
-    out
+    out.extend_from_slice(&data_len.to_le_bytes());
+    Ok(out)
 }
 
 /// 转发给下游的同时累计 PCM 的哈希, 保证 `PCM SHA256` 不含 WAV 头。
@@ -851,5 +877,40 @@ impl Summary {
             }
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{tagged_header, wav_header};
+
+    /// Largest `data` chunk whose canonical 44-byte header still fits `u32`.
+    const MAX_RIFF_DATA: usize = u32::MAX as usize - 36;
+
+    #[test]
+    fn plain_header_accepts_exactly_the_u32_boundary() {
+        let header = wav_header(MAX_RIFF_DATA, 2).expect("exact boundary fits");
+        assert_eq!(header.len(), 44);
+        assert_eq!(
+            u32::from_le_bytes(header[4..8].try_into().unwrap()),
+            u32::MAX
+        );
+        assert_eq!(
+            u32::from_le_bytes(header[40..44].try_into().unwrap()),
+            (u32::MAX - 36) as u32
+        );
+        assert!(wav_header(MAX_RIFF_DATA + 1, 2).is_err());
+    }
+
+    #[test]
+    fn tagged_header_refuses_to_wrap_the_riff_length() {
+        let tag = vec![0u8; 64];
+        let error = tagged_header(MAX_RIFF_DATA, 2, &tag).unwrap_err();
+        assert!(error.contains("32 位长度上限"), "{error}");
+
+        let header = tagged_header(1234, 2, &[1, 2, 3]).expect("small payload fits");
+        assert_eq!(header.len(), 44 + 8 + 4);
+        assert_eq!(&header[36..40], b"id3 ");
+        assert_eq!(u32::from_le_bytes(header[52..56].try_into().unwrap()), 1234);
     }
 }

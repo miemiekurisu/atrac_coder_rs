@@ -28,6 +28,17 @@ frozen reference.
   only, so `--keep-tags` has no source to read, and
   `An error occurred while transferring attached pictures (Unsupported file format)` comes
   from foobar2000 tagging the finished `.oma` itself after the encoder exits.
+- Fixed: ID3v2.4 unsynchronisation was reversed as if it were a whole-block transform.
+  v2.4 applies it per frame and records the *post*-unsync frame size, so de-synchronising
+  the block first shifted every following frame and dropped it as `帧长度越界`; the header
+  flag only says that every frame carries the transformation.  v2.2/v2.3 keep the
+  whole-block behaviour, matching mutagen.  Frame data is now restored before the grouping
+  byte and DLI are stripped, the order the spec lays those fields out in.
+- Fixed: a v2.4 frame size that is not syncsafe now reports `帧长度不是 syncsafe` and stops
+  the frame walk instead of being silently read as zero.
+- Fixed: WAV/RIFF output (`--keep-tags` decode) now refuses PCM or tag data whose 32-bit
+  `RIFF`/`data` length would wrap.  It fails before any byte is written and points at
+  `--raw-pcm`.
 
 ## 2.1.0
 
