@@ -134,6 +134,47 @@ impl MetaRequest {
 // 元数据: 查看 / 写入
 // ---------------------------------------------------------------------------
 
+/// 目标容器对 ID3 标签块的支持程度。
+///
+/// 当前只有 OMA / EA3 有可定位的标签区。AEA (ATRAC1) 与裸码流没有标签区，
+/// RIFF/WAVE 的写法与 OMA 完全不同且尚未实现；对这些容器，元数据操作应当是
+/// “安全结束”，而不是让一次成功的音频编码因为封面写不进去而失败。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TagTarget {
+    Oma,
+    Aea,
+    Riff,
+    Raw,
+}
+
+impl TagTarget {
+    /// 只按文件头分类，顺序与解码器的容器探测保持一致。
+    fn classify(raw: &[u8]) -> TagTarget {
+        if Oma::parse(raw).is_ok() {
+            TagTarget::Oma
+        } else if raw.len() >= 12 && &raw[..4] == b"RIFF" && &raw[8..12] == b"WAVE" {
+            TagTarget::Riff
+        } else if raw.len() >= 2048 && raw[..4] == [0x00, 0x08, 0x00, 0x00] {
+            TagTarget::Aea
+        } else {
+            TagTarget::Raw
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            TagTarget::Oma => "OMA/EA3",
+            TagTarget::Aea => "AEA (ATRAC1)",
+            TagTarget::Riff => "RIFF/WAVE",
+            TagTarget::Raw => "裸码流",
+        }
+    }
+
+    fn holds_tags(self) -> bool {
+        matches!(self, TagTarget::Oma)
+    }
+}
+
 /// 参考 `atrac_tool.py inspect`: 输出容器的元数据摘要。
 pub fn inspect(raw: &[u8]) -> Result<String, String> {
     let oma = Oma::parse(raw)?;
@@ -246,6 +287,24 @@ pub fn apply_between(
 ) -> Result<String, String> {
     let raw =
         std::fs::read(input).map_err(|error| format!("读取 {} 失败: {error}", input.display()))?;
+    let target = TagTarget::classify(&raw);
+    if !target.holds_tags() {
+        let message = format!(
+            "{} 容器没有文本标签/封面写入区, 本次未写入标签",
+            target.label()
+        );
+        if request.strict_tags {
+            return Err(format!("{message} (--strict-tags)"));
+        }
+        if input != output {
+            metadata::atomic_write(output, &raw, overwrite)
+                .map_err(|error| format!("写入 {} 失败: {error}", output.display()))?;
+        }
+        return Ok(format!(
+            "警告 {message}, 已安全结束; 音频字节保持不变。\n\
+             提示 文本标签与封面仅支持 OMA/EA3; ATRAC1 的 AEA 容器设计上没有图片区。\n"
+        ));
+    }
     let import = match &request.metadata_from {
         Some(path) => Some(load_source(path)?),
         None => None,

@@ -1235,3 +1235,101 @@ fn the_cli_reports_a_bad_cover_as_a_warning() {
     let _ = std::fs::remove_file(&oma);
     drop((flac_guard, gif_guard));
 }
+
+fn aea_stream() -> Vec<u8> {
+    // Only the header shape matters for the metadata layer: 2048-byte AEA
+    // header, stereo flag, followed by opaque payload bytes.
+    let mut raw = vec![0u8; 2048 + 384 * 4];
+    raw[..4].copy_from_slice(&[0x00, 0x08, 0x00, 0x00]);
+    raw[264] = 2;
+    for (index, byte) in raw[2048..].iter_mut().enumerate() {
+        *byte = (index % 251) as u8;
+    }
+    raw
+}
+
+#[test]
+fn the_cli_safely_skips_tags_for_containers_without_a_tag_area() {
+    let exe = env!("CARGO_BIN_EXE_atrac3");
+    let original = aea_stream();
+    let (aea, _aea_guard) = write_temp("aeatags", "aea", &original);
+    let (gif_path, _gif_guard) = write_temp("aeatags", "gif", TINY_GIF);
+
+    let run = std::process::Command::new(exe)
+        .arg("--edit")
+        .arg(&aea)
+        .arg("--tag")
+        .arg("title=Should Not Land")
+        .arg("--cover")
+        .arg(&gif_path)
+        .output()
+        .expect("run the cli");
+    let stdout = String::from_utf8_lossy(&run.stdout).to_string();
+    assert!(
+        run.status.success(),
+        "AEA must end safely, not fail: {stdout}{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        stdout.contains("AEA (ATRAC1)"),
+        "names the target: {stdout}"
+    );
+    assert!(
+        stdout.contains("安全结束"),
+        "says it ended safely: {stdout}"
+    );
+    assert_eq!(
+        std::fs::read(&aea).expect("read back"),
+        original,
+        "the audio bytes must not change"
+    );
+
+    let copy = temp_path("aeatags", "aea");
+    let run = std::process::Command::new(exe)
+        .arg("--edit")
+        .arg(&aea)
+        .arg("-o")
+        .arg(&copy)
+        .arg("--tag")
+        .arg("artist=Still Copying")
+        .output()
+        .expect("run the cli");
+    assert!(
+        run.status.success(),
+        "copying to -o must still succeed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(std::fs::read(&copy).expect("read copy"), original);
+    let _ = std::fs::remove_file(&copy);
+
+    let run = std::process::Command::new(exe)
+        .arg("--edit")
+        .arg(&aea)
+        .arg("--tag")
+        .arg("title=Strict")
+        .arg("--strict-tags")
+        .output()
+        .expect("run the cli");
+    assert!(
+        !run.status.success(),
+        "--strict-tags is the explicit opt-in to a hard failure"
+    );
+
+    let bare = vec![0x5Au8; 4096];
+    let (raw_path, _raw_guard) = write_temp("rawtags", "bin", &bare);
+    let run = std::process::Command::new(exe)
+        .arg("--edit")
+        .arg(&raw_path)
+        .arg("--tag")
+        .arg("title=No Container")
+        .output()
+        .expect("run the cli");
+    let stdout = String::from_utf8_lossy(&run.stdout).to_string();
+    assert!(
+        run.status.success(),
+        "a bare stream must end safely: {stdout}{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(stdout.contains("裸码流"), "names the target: {stdout}");
+    assert_eq!(std::fs::read(&raw_path).expect("read back"), bare);
+}
