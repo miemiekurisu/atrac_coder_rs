@@ -80,7 +80,8 @@ struct Options {
     to_stdout: bool,
 }
 
-const HELP: &str = "\natrac3  ——  纯 Rust 实现的 ATRAC3 (LP2 / LP4) 编码器与 ATRAC3plus 编解码器
+const HELP: &str = "\natrac3  ——  纯 Rust 实现的 ATRAC3 (LP2 / LP4) 与 ATRAC3plus 编码器,
+                  以及 ATRAC1 / ATRAC3 / ATRAC3plus 解码器
 
 用法:
     atrac3 [选项] <输入.wav> [输出.oma]
@@ -121,12 +122,13 @@ const HELP: &str = "\natrac3  ——  纯 Rust 实现的 ATRAC3 (LP2 / LP4) 编�
     --extract-cover     导出内嵌封面为独立图片, --index 选择第几张 (默认 0)
     --compare A B       只比对两个 .oma 的音频载荷; 一致退出 0, 不一致退出 2
     --no-clobber        输出文件已存在时不要覆盖
-    -o, --output <路径> 指定输出 .oma 文件 (默认与输入同名, 扩展名改为 .oma)
-    --stdin             从标准输入读取 WAV 数据 (输入路径写 - 时效果相同)
-                        管道模式下必须指定输出文件
+    -o, --output <路径> 指定输出文件 (编码 .oma; 解码 .wav / .pcm)
+                        默认按输入同名推导扩展名; 解码时 - 表示标准输出
+    --stdin             从标准输入读取数据 (输入路径写 - 时效果相同)
+                        管道模式下必须指定输出文件; 解码可用 --stdout 或 -o -
     --index <N>         与 --extract-cover 合用: 导出第 N 张封面 (从 0 计数)
     --max-blocks <N>    只编码前 N 个 1024 采样源块 (调试用)
-    -q, --quiet         不显示进度条
+    -q, --quiet         静默: 不显示横幅 / 进度 / 摘要 (等价 --progress off)
     --progress <模式>   bar = 控制台进度条 (默认, 仅当 stdout 是终端)
                         percent = 逐行 Progress: NN% (整数, 供外部程序解析)
                         off = 关闭进度; 管道 / foobar2000 调用时自动使用 percent
@@ -156,9 +158,10 @@ const HELP: &str = "\natrac3  ——  纯 Rust 实现的 ATRAC3 (LP2 / LP4) 编�
 输入要求: 立体声 / 44100 Hz / PCM 16 bit WAV。
 编码过程以 4096 字节源块流式处理, 内存占用恒定, 输出原子替换。
 默认输出仅包含 OMA 头与音频帧, 不写入标签、封面图片或 ReplayGain 信息。
-进度条写到标准错误; percent 模式的 Progress: NN% 写到标准输出, 每 1% 一行,
-单调递增且以 100% 收尾, 便于 foobar2000 等外壳解析。
-解码到管道时 Progress: NN% 自动改道标准错误, 以免污染 WAV 数据流。
+进度条 (bar) 写到标准错误; percent 模式的 Progress: NN% 默认写到标准输出,
+每 1% 一行, 单调递增且以 100% 收尾, 便于外部程序解析。
+解码到 --stdout 时 Progress: NN% 自动改道标准错误, 以免污染 WAV 数据流;
+WAV 头先写出并立即 flush, 播放器可边收边播。
 本程序不内置声卡输出 (零第三方依赖); 需要直接播放请用管道交给播放器:
     atrac3 --decode 输入.oma --stdout | mpv -
     atrac3 --decode 输入.aea  --stdout | ffplay -nodisp -autoexit -
@@ -251,7 +254,7 @@ fn run() -> Result<u8, String> {
             options.profile.label().to_string()
         };
         let shown = decode::sink_mode(progress_mode(&options), options.to_stdout);
-        let spooled = spool_stdin(&label, shown)?;
+        let spooled = spool_stdin(&label, shown, options.to_stdout)?;
         options.input = spooled.path().to_path_buf();
         Some(spooled)
     } else {
@@ -1428,12 +1431,12 @@ impl Drop for StdinSpool {
 const SPOOL_CHUNK: usize = 128 * 1024;
 const SOURCE_BLOCK_BYTES: usize = 4096;
 
-fn spool_stdin(label: &str, mode: ProgressMode) -> Result<StdinSpool, String> {
+fn spool_stdin(label: &str, mode: ProgressMode, audio_piped: bool) -> Result<StdinSpool, String> {
     // An outer driver such as foobar2000 reads a single monotonically rising
     // percentage stream, so the spooling phase must not publish its own 0..=100
     // run: the encode phase that follows owns the percentages.  The interactive
     // bar keeps its own line because a newline separates the two phases there.
-    let receive_mode = if mode == ProgressMode::Percent {
+    let receive_mode = if mode.is_percent() {
         ProgressMode::Off
     } else {
         mode
@@ -1476,8 +1479,9 @@ fn spool_stdin(label: &str, mode: ProgressMode) -> Result<StdinSpool, String> {
         }
         None => false,
     };
-    if mode != ProgressMode::Off && !shown {
-        println!("从标准输入接收 {}", format_bytes(received));
+    if mode == ProgressMode::Bar && !shown {
+        let mut out = console(audio_piped);
+        let _ = writeln!(out, "从标准输入接收 {}", format_bytes(received));
     }
     if received == 0 {
         return Err("--stdin 模式没有收到任何数据 (标准输入为空)".to_string());

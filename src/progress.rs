@@ -29,6 +29,11 @@ pub enum ProgressMode {
     Bar,
     /// One newline-terminated `Progress: NN%` line per whole percent on stdout.
     Percent,
+    /// Same line protocol as [`ProgressMode::Percent`], but on stderr.
+    ///
+    /// Used by `--decode --stdout`, where stdout carries the audio stream and
+    /// any text written there would corrupt it.
+    PercentStderr,
     /// Silent.
     Off,
 }
@@ -54,6 +59,11 @@ impl ProgressMode {
         } else {
             ProgressMode::Percent
         }
+    }
+
+    /// True for both percentage-line variants.
+    pub fn is_percent(self) -> bool {
+        matches!(self, ProgressMode::Percent | ProgressMode::PercentStderr)
     }
 }
 
@@ -161,7 +171,7 @@ impl Progress {
                 }
                 self.draw(now, false);
             }
-            ProgressMode::Percent => {
+            ProgressMode::Percent | ProgressMode::PercentStderr => {
                 let percent = self.percent(false);
                 if percent > self.last_percent {
                     self.emit(percent);
@@ -176,7 +186,7 @@ impl Progress {
         self.done = done;
         match self.mode {
             ProgressMode::Bar => self.draw(Instant::now(), false),
-            ProgressMode::Percent => {
+            ProgressMode::Percent | ProgressMode::PercentStderr => {
                 let percent = self.percent(false);
                 if percent > self.last_percent {
                     self.emit(percent);
@@ -199,7 +209,7 @@ impl Progress {
                     let _ = out.flush();
                 }
             }
-            ProgressMode::Percent => self.emit(100),
+            ProgressMode::Percent | ProgressMode::PercentStderr => self.emit(100),
             ProgressMode::Off => {}
         }
     }
@@ -246,9 +256,19 @@ impl Progress {
             return;
         }
         self.last_percent = percent;
-        let mut out = std::io::stdout();
-        let _ = write!(out, "Progress: {percent}%\n");
-        let _ = out.flush();
+        match self.mode {
+            ProgressMode::Percent => {
+                let mut out = std::io::stdout();
+                let _ = write!(out, "Progress: {percent}%\n");
+                let _ = out.flush();
+            }
+            ProgressMode::PercentStderr => {
+                let mut out = stderr();
+                let _ = write!(out, "Progress: {percent}%\n");
+                let _ = out.flush();
+            }
+            ProgressMode::Bar | ProgressMode::Off => {}
+        }
     }
 
     fn draw(&mut self, now: Instant, is_final: bool) {

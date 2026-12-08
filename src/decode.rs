@@ -572,8 +572,8 @@ fn run_plus(
                     failure = Some(format!("R179 Decode8 status 0x{:08x}", result.status));
                     break;
                 }
-                if let Err(error) = sink.write_all(&result.pcm) {
-                    failure = Some(format!("写入解码数据失败: {error}"));
+                if let Err(error) = write_pcm(sink, &result.pcm) {
+                    failure = Some(error);
                     break;
                 }
                 written += result.pcm.len();
@@ -604,8 +604,7 @@ fn run_atrac3(
         let pcm = decoder
             .decode_frame(frame)
             .map_err(|error| format!("第 {} 帧解码失败: {error}", index + 1))?;
-        sink.write_all(&pcm)
-            .map_err(|error| format!("写入解码数据失败: {error}"))?;
+        write_pcm(sink, &pcm)?;
         written += pcm.len();
         progress.update(index + 1);
     }
@@ -626,8 +625,7 @@ fn run_sp(
         let pcm = decoder
             .frame(frame)
             .map_err(|error| format!("第 {} 帧解码失败: {error}", index + 1))?;
-        sink.write_all(&pcm)
-            .map_err(|error| format!("写入解码数据失败: {error}"))?;
+        write_pcm(sink, &pcm)?;
         written += pcm.len();
         progress.update(index + 1);
     }
@@ -635,12 +633,21 @@ fn run_sp(
         let pcm = decoder
             .frame(&vec![0u8; plan.frame_bytes])
             .map_err(|error| format!("补零尾帧解码失败: {error}"))?;
-        sink.write_all(&pcm)
-            .map_err(|error| format!("写入解码数据失败: {error}"))?;
+        write_pcm(sink, &pcm)?;
         written += pcm.len();
         progress.update(plan.progress_units());
     }
     Ok(written)
+}
+
+/// 写出一段 PCM 并立即 flush。
+///
+/// 解码到 stdout 时, 下游播放器需要尽快看到每一帧; 文件输出时 flush 只是
+/// 把 BufWriter 的内容交给操作系统, 不改变任何字节。
+fn write_pcm(sink: &mut dyn Write, pcm: &[u8]) -> Result<(), String> {
+    sink.write_all(pcm)
+        .and_then(|()| sink.flush())
+        .map_err(|error| format!("写入解码数据失败: {error}"))
 }
 // ---------------------------------------------------------------------------
 // 输出辅助: 进度改道 / WAV 头 / 旁路哈希
@@ -649,7 +656,7 @@ fn run_sp(
 /// stdout 被音频占用时, `Progress: NN%` 必须改道 stderr, 否则会污染 WAV 流。
 pub fn sink_mode(mode: ProgressMode, to_stdout: bool) -> ProgressMode {
     if to_stdout && mode == ProgressMode::Percent {
-        ProgressMode::Bar
+        ProgressMode::PercentStderr
     } else {
         mode
     }
