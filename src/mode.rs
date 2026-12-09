@@ -24,7 +24,7 @@ pub const WORK_SIZE: usize = 0x5000;
 /// Which frozen reference engine drives the shared core.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Profile {
-    /// CURRENT_v1.0.6_R158 ref_lp2_cli (extended new/old feedback).
+    /// 参考项目 ref_lp2_cli (extended new/old feedback).
     Lp2,
     /// LP4 reference tree ref_lp4_cli (float32-rounded feedback).
     Lp4,

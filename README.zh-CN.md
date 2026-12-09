@@ -45,6 +45,8 @@ cargo build --release
 atrac3 [选项] <输入.wav> [输出.oma]
 atrac3 [选项] --stdin -o <输出.oma>   < 输入.wav
 atrac3 --decode <输入> [输出.wav]
+atrac3 --decode <输入> -                     PCM WAV 写到标准输出
+atrac3 --decode - - < 输入.oma               stdin -> stdout 纯管道
 atrac3 --decode <输入> --stdout | mpv -
 atrac3 --inspect <输入.oma>
 atrac3 --edit <输入.oma> [-o <副本.oma>] --tag title=x --cover cover.jpg
@@ -94,7 +96,7 @@ atrac3.exe --lp4 -q --stdin -o out_lp4.oma      < song06.wav
 | `--sp` | 按 ATRAC1 / SP 解码裸码流 |
 | `--sp-tail-zero` | 与 `--sp` 合用：追加全零尾帧，补齐末帧延迟 |
 | `--input-channels <1\|2>` / `--output-channels <1\|2>` | SP 裸码流的声道数 / 输出声道数（默认 2 / 2） |
-| `--stdout` | 解码结果写标准输出（输出路径写 `-` 等效）：WAV 头先行、逐批 flush |
+| `--stdout` | 解码结果写标准输出（输出路径或位置参数写 `-` 等效）：WAV 头先行、逐批 flush；输入与输出可同时为 `-` |
 | `--raw-pcm` | 输出裸 PCM 而不是 WAV |
 
 ### OMA 查看与元数据工具
@@ -181,8 +183,8 @@ Progress: 100%
 ```
 
 进度条只写 stderr，百分比行只写 stdout，两者互斥，因此外层程序只需读 stdout；汇总
-信息（含 `Bitrate:` 一行）始终写在 stdout。唯一例外是 `--decode --stdout`：此时
-stdout 只属于 PCM，横幅、进度、摘要与 `PCM SHA256` 一律改道 stderr。进度渲染属于
+信息（含 `Bitrate:` 一行）始终写在 stdout。唯一例外是解码结果写到 stdout（`--decode --stdout`、`-o -` 或位置参数 `-`，含输入输出同时为 `-`）：此时
+stdout 只属于 PCM，横幅、进度、摘要与 `PCM SHA256` 一律改道 stderr；加 `-q` 则 stderr 完全静默。进度渲染属于
 命令行表现层，Python 参考实现中没有对应模块。
 ## 解码与播放
 
@@ -195,6 +197,8 @@ extensible ATRAC3plus）、AEA 与裸码流，扩展名只作路由用（实测 
 atrac3.exe --decode out.oma out.wav
 atrac3.exe --decode stream.bin --sp --sp-tail-zero --raw-pcm -o out.pcm
 atrac3.exe --decode song.oma --stdout | mpv -
+atrac3.exe --decode song.oma -        | mpv -
+atrac3.exe --decode - - < song.oma   | mpv -
 atrac3.exe --decode song.aea  --stdout | ffplay -nodisp -autoexit -
 atrac3.exe --decode song.oma -o -     | vlc -
 ```

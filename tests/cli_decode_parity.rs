@@ -327,6 +327,61 @@ fn stdin_contract_matches_file_decode() {
 }
 
 #[test]
+fn positional_dash_output_matches_file_decode() {
+    let temp = TempDir::new("dash");
+    let oma = encode_fixture(&temp, "lp2", false);
+    let input = std::fs::read(&oma).expect("cannot read fixture OMA");
+
+    let file = temp.path("file.wav");
+    decode_file(&oma, &file, &[]);
+    let file_bytes = std::fs::read(&file).expect("cannot read decoded WAV");
+
+    let file_input = run_cli(
+        vec![
+            OsString::from("--decode"),
+            os(&oma),
+            OsString::from("-"),
+            OsString::from("-q"),
+        ],
+        None,
+    );
+    assert!(
+        file_input.status.success(),
+        "positional stdout decode failed: {}",
+        String::from_utf8_lossy(&file_input.stderr)
+    );
+    assert!(
+        file_input.stderr.is_empty(),
+        "-q positional stdout wrote to stderr"
+    );
+    assert_bytes_equal("positional stdout vs file", &file_input.stdout, &file_bytes);
+
+    let stdin_input = run_cli(
+        vec![
+            OsString::from("--decode"),
+            OsString::from("-"),
+            OsString::from("-"),
+            OsString::from("-q"),
+        ],
+        Some(&input),
+    );
+    assert!(
+        stdin_input.status.success(),
+        "positional stdin/stdout decode failed: {}",
+        String::from_utf8_lossy(&stdin_input.stderr)
+    );
+    assert!(
+        stdin_input.stderr.is_empty(),
+        "-q positional stdin/stdout wrote to stderr"
+    );
+    assert_bytes_equal(
+        "positional stdin/stdout vs file",
+        &stdin_input.stdout,
+        &file_bytes,
+    );
+}
+
+#[test]
 fn percent_progress_goes_to_stderr_when_audio_owns_stdout() {
     let temp = TempDir::new("progress");
     let oma = encode_fixture(&temp, "lp2", false);

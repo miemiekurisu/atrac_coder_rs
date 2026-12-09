@@ -27,7 +27,7 @@
 //!   `mdct_window_flags` grid.
 //!
 //! Reference:
-//! `ATRAC3plus_R179_Metadata_M1/R179_final_audit/candidate/front_spectral_r81.py`.
+//! `参考项目/front_spectral_r81.py`.
 
 use crate::atrac3plus::encoder::config::CodecControls;
 use crate::atrac3plus::encoder::dsp::gain_correlation::rate_config;

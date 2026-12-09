@@ -1,6 +1,6 @@
 # ATRAC3plus 编码器移植状态与后续计划
 
-参考: ATRAC3plus_R179_Metadata_M1/R179_final_audit/candidate（239 文件, 冻结, 只读分析用）。
+参考: 参考项目/candidate（239 文件, 冻结, 只读分析用）。
 Rust 侧全部隔离在 src/atrac3plus/encoder/，CLI 入口 src/main.rs::run_plus 与 src/cli_plus.rs。
 LP2 / LP4 代码路径完全不共享这些模块，回归由 tests/e2e_profiles.rs 的 4 个受保护 SHA 守住。
 

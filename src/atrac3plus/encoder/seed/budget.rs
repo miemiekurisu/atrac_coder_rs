@@ -22,7 +22,7 @@
 //!   `s16` exactly like the reference `sum`.
 //!
 //! Reference:
-//! `ATRAC3plus_R179_Metadata_M1/R179_final_audit/candidate/native_seed_budget.py`.
+//! `参考项目/native_seed_budget.py`.
 
 use std::sync::OnceLock;
 

@@ -9,7 +9,7 @@
 //! passed down.
 //!
 //! Reference:
-//! `ATRAC3plus_R179_Metadata_M1/R179_final_audit/candidate/front_mdct_r80.py`.
+//! `参考项目/front_mdct_r80.py`.
 
 use std::collections::BTreeMap;
 

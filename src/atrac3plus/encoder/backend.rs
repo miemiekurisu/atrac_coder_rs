@@ -1,7 +1,7 @@
 //! Bit allocation backend, 1:1 with the frozen R179 `backend.py`.
 //!
 //! Reference:
-//! `ATRAC3plus_R179_Metadata_M1/R179_final_audit/candidate/backend.py` together
+//! `参考项目/backend.py` together
 //! with the `Controls` factory of `encoder_candidate.py`.  Everything the
 //! reference computes is handed to the already ported native leaves: the
 //! budget seed ([`crate::atrac3plus::encoder::seed`]), the iterative threshold

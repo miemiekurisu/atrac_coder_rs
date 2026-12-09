@@ -18,7 +18,7 @@
 //! out of range` -- which is why the shared entry points take an error factory
 //! and callers keep their own wording.
 //!
-//! Reference: `ATRAC3plus_R179_Metadata_M1/R179_final_audit/candidate/`.
+//! Reference: `参考项目/`.
 
 use crate::atrac3plus::encoder::error::{list_assignment, list_index, EncoderError, EncoderResult};
 

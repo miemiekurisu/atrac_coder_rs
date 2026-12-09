@@ -2,9 +2,9 @@
 
 参考实现（三份完全一致，SHA256 AB260F75...226A88，15050 字节 / 272 行）:
 
-- ATRAC3_LP2_R158_Metadata_M1/CURRENT_v1.0.6_R158/atrac_metadata.py
-- ATRAC3_LP4_R31_Metadata_M1/**/atrac_metadata.py
-- ATRAC3plus_R179_Metadata_M1/R179_final_audit/atrac_metadata.py
+- 参考项目/atrac_metadata.py
+- 参考项目/atrac_metadata.py
+- 参考项目/atrac_metadata.py
 - 同目录 atrac_tool.py（8848 字节 / 127 行）是它的 CLI 外壳
 
 Rust 实现全部集中在 src/metadata.rs（1099 行），CLI 外壳在 src/main.rs 与 src/cli_plus.rs。

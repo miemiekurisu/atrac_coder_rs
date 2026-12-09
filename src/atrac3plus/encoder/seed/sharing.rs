@@ -38,7 +38,7 @@
 //!   inventing an overflow error the reference cannot raise.
 //!
 //! Reference:
-//! `ATRAC3plus_R179_Metadata_M1/R179_final_audit/candidate/native_seed_sharing.py`.
+//! `参考项目/native_seed_sharing.py`.
 
 use crate::atrac3plus::encoder::dsp::gain_schedule::{max_slice, min_slice, py_max, py_min};
 use crate::atrac3plus::encoder::dsp::spectral::seed_wl::{BOUND, SUPERBANDS};

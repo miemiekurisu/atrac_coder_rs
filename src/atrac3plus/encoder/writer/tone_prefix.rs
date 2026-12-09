@@ -6,7 +6,7 @@
 //! layer; this leaf only serialises them.
 //!
 //! Reference:
-//! `ATRAC3plus_R179_Metadata_M1/R179_final_audit/candidate/native_tone_writer_prefix.py`.
+//! `参考项目/native_tone_writer_prefix.py`.
 
 use crate::atrac3plus::encoder::error::{value, EncoderResult};
 use crate::atrac3plus::encoder::writer::bits::write_bits;

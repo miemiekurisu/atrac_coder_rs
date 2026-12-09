@@ -319,7 +319,6 @@ impl Progress {
         if is_final {
             line.push('\n');
         }
-        let _ = std::io::stdout().flush();
         let mut out = stderr();
         let _ = out.write_all(line.as_bytes());
         let _ = out.flush();

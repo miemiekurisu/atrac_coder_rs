@@ -22,7 +22,7 @@
 //! frozen `f32(...)` call site the golden proves reachable has to go through
 //! [`pack_f32`] rather than the infinity producing `as` cast.
 //!
-//! Reference: `ATRAC3plus_R179_Metadata_M1/R179_final_audit/candidate/`.
+//! Reference: `参考项目/`.
 
 use super::error::{overflow, value, EncoderResult};
 

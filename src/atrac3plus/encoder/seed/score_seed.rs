@@ -25,7 +25,7 @@
 //!   floor list reports its `IndexError` first.
 //!
 //! Reference:
-//! `ATRAC3plus_R179_Metadata_M1/R179_final_audit/candidate/native_score_seed.py`.
+//! `参考项目/native_score_seed.py`.
 
 use std::sync::OnceLock;
 

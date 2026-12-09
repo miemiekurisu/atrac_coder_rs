@@ -23,7 +23,7 @@
 //!   chosen candidate indices, one 16-bit pair per unit, with Python slice
 //!   assignment rather than a subscript.
 //!
-//! Reference: `ATRAC3plus_R179_Metadata_M1/R179_final_audit/candidate/native_post_connected.py`.
+//! Reference: `参考项目/native_post_connected.py`.
 
 use crate::atrac3plus::encoder::alloc::{as_floats, ConnectedBudget, COST_ROW_BASE, FLAG_CELLS};
 use crate::atrac3plus::encoder::error::EncoderResult;

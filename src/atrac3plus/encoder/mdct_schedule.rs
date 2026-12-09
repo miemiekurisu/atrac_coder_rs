@@ -9,7 +9,7 @@
 //! window phase continuous with the first.
 //!
 //! Reference:
-//! `ATRAC3plus_R179_Metadata_M1/R179_final_audit/candidate/mdct_schedule_r80.py`.
+//! `参考项目/mdct_schedule_r80.py`.
 //! Window flags are supplied explicitly by the caller, exactly as in the
 //! reference ("Window flags explicitly supplied until pre-sync proof").
 

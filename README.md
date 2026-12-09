@@ -53,6 +53,8 @@ slower.
 atrac3 [options] <input.wav> [output.oma]
 atrac3 [options] --stdin -o <output.oma>   < input.wav
 atrac3 --decode <input> [output.wav]
+atrac3 --decode <input> -                     PCM WAV to stdout
+atrac3 --decode - - < input.oma               pure stdin -> stdout pipe
 atrac3 --decode <input> --stdout | mpv -
 atrac3 --inspect <input.oma>
 atrac3 --edit <input.oma> [-o <copy.oma>] --tag title=x --cover cover.jpg
@@ -109,7 +111,7 @@ full tracks).
 | `--sp` | decode a raw bitstream as ATRAC1 / SP |
 | `--sp-tail-zero` | with `--sp`: append an all-zero tail frame to flush the last-frame delay |
 | `--input-channels <1\|2>` / `--output-channels <1\|2>` | channel count / output channel count for raw SP streams (2 / 2 by default) |
-| `--stdout` | write the decoded stream to stdout (equivalent to output path `-`): WAV header first, flushed per batch |
+| `--stdout` | write the decoded stream to stdout (equivalent to output path or positional `-`): WAV header first, flushed per batch; input and output may both be `-` |
 | `--raw-pcm` | emit bare PCM instead of WAV |
 
 ### OMA inspection and metadata tools
@@ -211,8 +213,10 @@ Progress: 100%
 The progress bar goes to stderr only, the percentage lines to stdout only, and the
 two are mutually exclusive, so an outer program just reads stdout; the summary
 (including the `Bitrate:` line) is always on stdout. The single exception is
-`--decode --stdout`: there stdout belongs to the PCM alone, so the banner,
-progress, summary and `PCM SHA256` are all rerouted to stderr. Progress rendering
+decoding to stdout - `--decode --stdout`, `-o -` or a positional `-`, including
+stdin and stdout both being `-`: there stdout belongs to the PCM alone, so the
+banner, progress, summary and `PCM SHA256` are all rerouted to stderr; with `-q`,
+stderr stays completely silent. Progress rendering
 belongs to the command-line presentation layer and has no counterpart module in the
 Python references.
 
@@ -229,6 +233,8 @@ output). Output is a PCM16 WAV by default, or bare PCM with `--raw-pcm`.
 atrac3.exe --decode out.oma out.wav
 atrac3.exe --decode stream.bin --sp --sp-tail-zero --raw-pcm -o out.pcm
 atrac3.exe --decode song.oma --stdout | mpv -
+atrac3.exe --decode song.oma -        | mpv -
+atrac3.exe --decode - - < song.oma   | mpv -
 atrac3.exe --decode song.aea  --stdout | ffplay -nodisp -autoexit -
 atrac3.exe --decode song.oma -o -     | vlc -
 ```

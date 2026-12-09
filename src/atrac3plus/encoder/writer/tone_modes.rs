@@ -8,7 +8,7 @@
 //! `write_tone_modes` spends on it, which the writer asserts.
 //!
 //! Reference:
-//! `ATRAC3plus_R179_Metadata_M1/R179_final_audit/candidate/native_tone_modes.py`.
+//! `参考项目/native_tone_modes.py`.
 
 use crate::atrac3plus::encoder::dsp::tone::{allocation, pipeline, residual};
 use crate::atrac3plus::encoder::error::{self, EncoderError, EncoderResult};

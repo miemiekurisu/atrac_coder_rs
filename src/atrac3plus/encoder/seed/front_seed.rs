@@ -40,7 +40,7 @@
 //!   position.
 //!
 //! Reference:
-//! `ATRAC3plus_R179_Metadata_M1/R179_final_audit/candidate/front_seed_r82.py`.
+//! `参考项目/front_seed_r82.py`.
 
 use crate::atrac3plus::encoder::dsp::gain_candidates::Cells;
 use crate::atrac3plus::encoder::dsp::gain_correlation::{self, ENERGY_CELLS};

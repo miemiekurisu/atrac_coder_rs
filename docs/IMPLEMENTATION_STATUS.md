@@ -9,9 +9,9 @@
 
 | 能力 | 档位 | 参考实现 | 一致性 |
 | --- | --- | --- | --- |
-| 编码 | ATRAC3 LP2 (132 kbps) | `ATRAC3_LP2_R158_Metadata_M1` | 输出逐字节 1:1 |
-| 编码 | ATRAC3 LP4 (66 kbps) | `ATRAC3_LP4_R31_Metadata_M1` | 输出逐字节 1:1 |
-| 编码 | ATRAC3plus 10 档 32-352 kbps | `ATRAC3plus_R179_Metadata_M1` | 输出逐字节 1:1 |
+| 编码 | ATRAC3 LP2 (132 kbps) | `参考项目` | 输出逐字节 1:1 |
+| 编码 | ATRAC3 LP4 (66 kbps) | `参考项目` | 输出逐字节 1:1 |
+| 编码 | ATRAC3plus 10 档 32-352 kbps | `参考项目` | 输出逐字节 1:1 |
 | 解码 | SP / LP2 / LP4 | `atrac_decoder` 0.1.1（`src/decoder/`） | PCM 逐字节 1:1 |
 | 解码 | ATRAC3plus 10 档 | `ATRAC3plus_R179` 解码侧 | PCM 逐字节 1:1 |
 | 容器 | EA3/OMA、RIFF/WAVE、AEA、裸码流 | 同上 | 自动识别 |
@@ -52,7 +52,8 @@
 - 端到端：`tests/e2e_profiles.rs`、`tests/e2e_real_audio.rs`、`tests/plus_e2e_encoder.rs`
   对完整产物逐字节比对；`tests/cli_stdin_parity.rs` 验证管道输入与文件模式产物相同。
 - 解码：`tests/decoder_parity.rs` 对齐参考向量，`tests/cli_decode_parity.rs` 以子进程
-  驱动 exe，覆盖容器识别、WAV 头一致性、stdout 纯净度与进度流隔离。
+  驱动 exe，覆盖容器识别、WAV 头一致性、stdout 纯净度、位置参数 `-`、
+  stdin/stdout 双 `-` 与进度流隔离。
 
 全曲回归（4:39 立体声，`testwav/song06.wav`）：
 
@@ -66,9 +67,9 @@
 
 - 进度：stdout 为控制台时渲染进度条（写 stderr）；stdout 被管道接管时改写
   `Progress: N%` 百分比行（写 stdout），沿用 lame / flac / oggenc 约定。
-- `--decode --stdout`（或 `-o -`）时 stdout 只承载 44 字节 RIFF 头加 PCM，横幅、
-  进度、摘要与 `PCM SHA256` 一律改道 stderr，因此可直接
-  `--decode x.oma --stdout | mpv -` 播放。
+- 解码结果写到 stdout（`--decode --stdout`、`-o -` 或位置参数 `-`，含输入输出
+  同时为 `-` 的纯管道）时，stdout 只承载 44 字节 RIFF 头加 PCM，横幅、进度、
+  摘要与 `PCM SHA256` 一律改道 stderr，因此可直接 `atrac3 --decode - - < x.oma | mpv -` 播放。
 - foobar2000 自定义编码器使用 `--stdin -o %d` 且刻意不写 `%s`，由 foobar2000 用管道
   投递解码后的 PCM；输出格式页需关闭标签/封面/ReplayGain 传递。管道模式勿加 `-q`
   （`-q` 后两条流都是 0 字节，foobar2000 取不到百分比），ATRAC3plus 档位还需

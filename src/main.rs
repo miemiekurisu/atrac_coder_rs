@@ -87,6 +87,8 @@ const HELP: &str = "\natrac3  ——  纯 Rust 实现的 ATRAC3 (LP2 / LP4) 与 
     atrac3 [选项] <输入.wav> [输出.oma]
     atrac3 [选项] --stdin -o <输出.oma>  < 输入.wav
     atrac3 --decode <输入> [输出.wav]
+    atrac3 --decode <输入> -                   PCM WAV 直接写标准输出
+    atrac3 --decode - - < 输入.oma             stdin -> stdout 纯管道
     atrac3 --decode <输入> --stdout | mpv -    解码直接播放
     atrac3 --inspect <输入.oma>
     atrac3 --edit <输入.oma> [-o <副本.oma>] --tag title=x --cover cover.jpg
@@ -111,8 +113,9 @@ const HELP: &str = "\natrac3  ——  纯 Rust 实现的 ATRAC3 (LP2 / LP4) 与 
     --sp-tail-zero      与 --sp 合用: 追加全零尾帧, 补齐末帧延迟
     --input-channels <N>  与 --sp 合用: 码流声道数 1 / 2 (默认 2)
     --output-channels <N> 与 --sp 合用: 输出声道数 1 / 2 (默认 2)
-    --stdout            与 --decode 合用: PCM 写到标准输出 (输出写 - 等效)
+    --stdout            与 --decode 合用: PCM 写到标准输出 (输出路径或位置参数写 - 等效)
                         WAV 头先行, 边解边 flush, 可直接管道给播放器
+                        输入与输出可同时写 -, 即 atrac3 --decode - -
     --raw-pcm           与 --decode 合用: 输出裸 PCM 而不是 WAV
     --inspect           只查看 OMA 的容器与元数据, 不写任何文件
     --edit              就地修改已有 .oma 的标签 / 封面, 不重编码 (音频载荷逐字节不变)
@@ -125,7 +128,8 @@ const HELP: &str = "\natrac3  ——  纯 Rust 实现的 ATRAC3 (LP2 / LP4) 与 
     -o, --output <路径> 指定输出文件 (编码 .oma; 解码 .wav / .pcm)
                         默认按输入同名推导扩展名; 解码时 - 表示标准输出
     --stdin             从标准输入读取数据 (输入路径写 - 时效果相同)
-                        管道模式下必须指定输出文件; 解码可用 --stdout 或 -o -
+                        管道模式下必须指定输出文件; 解码可用 --stdout、-o - 或位置参数 -
+                        因此 atrac3 --decode - - 是完整的 stdin -> stdout 管道
     --index <N>         与 --extract-cover 合用: 导出第 N 张封面 (从 0 计数)
     --max-blocks <N>    只编码前 N 个 1024 采样源块 (调试用)
     -q, --quiet         静默: 不显示横幅 / 进度 / 摘要 (等价 --progress off)
@@ -164,6 +168,8 @@ const HELP: &str = "\natrac3  ——  纯 Rust 实现的 ATRAC3 (LP2 / LP4) 与 
 WAV 头先写出并立即 flush, 播放器可边收边播。
 本程序不内置声卡输出 (零第三方依赖); 需要直接播放请用管道交给播放器:
     atrac3 --decode 输入.oma --stdout | mpv -
+    atrac3 --decode 输入.oma -        | mpv -
+    atrac3 --decode - - < 输入.oma    | mpv -
     atrac3 --decode 输入.aea  --stdout | ffplay -nodisp -autoexit -
 ";
 
@@ -988,8 +994,13 @@ fn parse_args(argv: &[String]) -> Result<Option<Options>, String> {
         positional.remove(0);
         from_stdin = true;
     }
+    let positional_output = if from_stdin {
+        positional.first()
+    } else {
+        positional.get(1)
+    };
     let dash_output = output.as_deref().is_some_and(|path| path == Path::new("-"))
-        || matches!(positional.get(1), Some(path) if path == Path::new("-"));
+        || positional_output.is_some_and(|path| path == Path::new("-"));
     if dash_output && mode != Mode::Decode {
         return Err("- 作为输出只用于 --decode".to_string());
     }
